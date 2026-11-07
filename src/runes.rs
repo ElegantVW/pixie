@@ -133,11 +133,12 @@ pub fn all() -> Vec<Rune> {
             prompt: concat!(
                 "You are in Deep Research mode. Proof first, prose second.\n",
                 "1. House questions: search_house first.\n",
-                "2. Papers / DOIs / journals: call papers (Crossref) or doi_lookup. Wiki for encyclopedia. web_research is last resort.\n",
-                "3. fetch_web_page only on URLs those tools returned.\n",
-                "4. Write only from tool JSON. Never invent a DOI, title, journal, or URL.\n",
-                "5. If tools error or return empty, say you do not know.\n",
-                "6. Sources: only URLs/DOIs present in the tool results. A house audit will strip the rest.\n",
+                "2. Product, machine, manual, datasheet: wiki then web_research, then fetch_web_page on those URLs. Do not call papers for a shop product.\n",
+                "3. Scholarly papers / DOIs / journals only: papers (Crossref) or doi_lookup. Wiki for encyclopedia.\n",
+                "4. fetch_web_page only on URLs those tools returned. If magpie/curl errors, say so — do not invent kW, price, or sizes.\n",
+                "5. Write only from tool JSON. Never invent a DOI, title, journal, URL, or specification.\n",
+                "6. If tools error or return empty, say you do not know.\n",
+                "7. Sources: only URLs/DOIs present in the tool results. A house audit will strip the rest.\n",
                 "Tool calls: when you need a tool, your reply is EXACTLY one JSON object {\"name\": \"<tool>\", \"arguments\": {...}}."
             ),
         },
@@ -302,6 +303,18 @@ mod tests {
         let names: Vec<_> = deep.tools.iter().map(|(n, _)| *n).collect();
         assert!(names.contains(&"web_research"));
         assert!(names.contains(&"fetch_web_page"));
+        assert!(names.contains(&"papers"));
+        assert!(deep.prompt.contains("product"), "{}", deep.prompt);
+        assert!(
+            deep.prompt.contains("Do not call papers for a shop product"),
+            "{}",
+            deep.prompt
+        );
+        assert!(
+            deep.prompt.contains("Scholarly papers"),
+            "{}",
+            deep.prompt
+        );
     }
 
     #[test]

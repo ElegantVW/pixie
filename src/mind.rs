@@ -1375,20 +1375,21 @@ pub fn search_web(query: &str, max_results: i64) -> Value {
 
 fn parse_ddg(html: &str, max: usize) -> Vec<Value> {
     let mut items = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     let mut rest = html;
     while items.len() < max {
         let Some(i) = rest.find("uddg=") else { break };
         let after = &rest[i + 5..];
         let end = after.find('"').unwrap_or(after.len().min(400));
         let raw = &after[..end];
-        let url = decode_url(raw);
+        let url = strip_tracker_query(&decode_url(raw));
         let rest2 = &after[end..];
         let title = {
             let t0 = rest2.find('>').map(|x| x + 1).unwrap_or(0);
             let t1 = rest2[t0..].find('<').unwrap_or(80);
             strip_tags(&rest2[t0..t0 + t1]).trim().to_string()
         };
-        if url.starts_with("http") {
+        if url.starts_with("http") && seen.insert(url.clone()) {
             items.push(json!({
                 "title": if title.is_empty() { url.clone() } else { title },
                 "url": url,
@@ -1398,6 +1399,35 @@ fn parse_ddg(html: &str, max: usize) -> Vec<Value> {
         rest = rest2;
     }
     items
+}
+
+fn strip_tracker_query(url: &str) -> String {
+    // DDG html often glues `&rut=` onto the path with no `?`.
+    let normalized = if url.contains('?') {
+        url.to_string()
+    } else if let Some(i) = url.find('&') {
+        format!("{}?{}", &url[..i], &url[i + 1..])
+    } else {
+        url.to_string()
+    };
+    let Some((base, query)) = normalized.split_once('?') else {
+        return normalized;
+    };
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|p| {
+            let key = p.split('=').next().unwrap_or("").to_ascii_lowercase();
+            !matches!(
+                key.as_str(),
+                "rut" | "utm_source" | "utm_medium" | "utm_campaign" | "utm_content" | "utm_term"
+            )
+        })
+        .collect();
+    if kept.is_empty() {
+        base.to_string()
+    } else {
+        format!("{base}?{}", kept.join("&"))
+    }
 }
 
 pub const CANARY_DOI: &str = "10.1038/s41536-023-00289-0";
@@ -1672,23 +1702,24 @@ pub fn read_page(url: &str, max_chars: usize) -> Value {
         return json!({"error": "empty url"});
     }
     let magpie = which("magpie").unwrap_or_else(|| "magpie".into());
-    let out = Command::new(&magpie)
+    let magpie_out = Command::new(&magpie)
         .args(["browse", "--dump", url])
         .env("PATH", paths::house_path())
         .output();
-    let mut text = match out {
-        Ok(o) => {
-            let mut t = String::from_utf8_lossy(&o.stdout).to_string();
-            if t.trim().is_empty() {
-                t = String::from_utf8_lossy(&o.stderr).to_string();
-            }
-            t
+    let mut engine = "curl";
+    let mut text = String::new();
+    if let Ok(o) = magpie_out {
+        if let Some(t) = magpie_dump_text(&o) {
+            text = t;
+            engine = "magpie";
         }
-        Err(_) => String::new(),
-    };
-    if text.trim().is_empty() {
+    }
+    if text.is_empty() {
         match curl_get(url, 25) {
-            Ok(body) => text = strip_tags(&body),
+            Ok(body) => {
+                text = strip_tags(&body);
+                engine = "curl";
+            }
             Err(e) => {
                 return json!({"error": format!("fetch failed: {e}"), "url": url});
             }
@@ -1698,7 +1729,23 @@ pub fn read_page(url: &str, max_chars: usize) -> Value {
         text.truncate(max_chars);
         text.push('…');
     }
-    json!({"url": url, "title": "", "text": text})
+    json!({"url": url, "title": "", "text": text, "engine": engine})
+}
+
+fn magpie_dump_text(out: &std::process::Output) -> Option<String> {
+    if !out.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if stdout.is_empty() || looks_like_fetch_error(&stdout) {
+        return None;
+    }
+    Some(stdout)
+}
+
+fn looks_like_fetch_error(s: &str) -> bool {
+    let t = s.to_ascii_lowercase();
+    t.contains("fetch failed") || t.contains("magpie: fetch failed")
 }
 
 pub fn note_source(session_id: &str, url: &str, title: &str) {
@@ -2254,17 +2301,23 @@ fn strip_tags(s: &str) -> String {
         .replace("&gt;", ">")
 }
 
+fn curl_args(url: &str, timeout: u64) -> Vec<String> {
+    vec![
+        "-fsS".into(),
+        "-4".into(),
+        "-L".into(),
+        "--max-time".into(),
+        timeout.to_string(),
+        "-A".into(),
+        "pixie/0.3 (faeOS local agent)".into(),
+        url.into(),
+    ]
+}
+
 fn curl_get(url: &str, timeout: u64) -> Result<String, String> {
+    let args = curl_args(url, timeout);
     let out = Command::new("curl")
-        .args([
-            "-fsS",
-            "-L",
-            "--max-time",
-            &timeout.to_string(),
-            "-A",
-            "pixie/0.2 (faeOS local agent)",
-            url,
-        ])
+        .args(&args)
         .output()
         .map_err(|e| e.to_string())?;
     if !out.status.success() {
@@ -2277,6 +2330,8 @@ fn curl_get(url: &str, timeout: u64) -> Result<String, String> {
 mod tests {
     use super::*;
     use std::fs;
+    #[cfg(unix)]
+    use std::os::unix::process::ExitStatusExt;
 
     #[test]
     fn kit_spells_include_v_and_play() {
@@ -2554,5 +2609,50 @@ mod tests {
         }));
         assert_eq!(work["container"], "npj Regenerative Medicine");
         assert_ne!(work["container"], "Nature Neuroscience");
+    }
+
+    #[test]
+    fn parse_ddg_strips_rut_and_dedupes() {
+        let html = r#"uddg=https%3A%2F%2Fbuy-cnc.co.uk%2Fproduct%2F1984-fat%2F%26rut%3Dabc123">FAT TUR 50</a> uddg=https%3A%2F%2Fbuy-cnc.co.uk%2Fproduct%2F1984-fat%2F%26rut%3Dabc123">dup</a> uddg=https%3A%2F%2Fexample.com%2Fok">ok</a>"#;
+        let items = parse_ddg(html, 8);
+        assert_eq!(items.len(), 2, "{items:?}");
+        let u0 = items[0]["url"].as_str().unwrap();
+        assert_eq!(u0, "https://buy-cnc.co.uk/product/1984-fat/");
+        assert!(!u0.contains("rut="), "{u0}");
+        assert_eq!(items[1]["url"], "https://example.com/ok");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn magpie_fail_text_is_not_a_page() {
+        let fail = std::process::Output {
+            status: std::process::ExitStatus::from_raw(1),
+            stdout: b"".to_vec(),
+            stderr: b"Error: fetch failed\n".to_vec(),
+        };
+        assert!(magpie_dump_text(&fail).is_none());
+        let noisy = std::process::Output {
+            status: std::process::ExitStatus::from_raw(0),
+            stdout: b"magpie: fetch failed\n  next: check network\n".to_vec(),
+            stderr: b"".to_vec(),
+        };
+        assert!(magpie_dump_text(&noisy).is_none());
+        let ok = std::process::Output {
+            status: std::process::ExitStatus::from_raw(0),
+            stdout: b"FAT TUR 50 CENTRE LATHE\nswing 500mm\n".to_vec(),
+            stderr: b"".to_vec(),
+        };
+        assert_eq!(
+            magpie_dump_text(&ok).as_deref(),
+            Some("FAT TUR 50 CENTRE LATHE\nswing 500mm")
+        );
+    }
+
+    #[test]
+    fn curl_args_force_ipv4() {
+        let args = curl_args("https://en.wikipedia.org/", 20);
+        assert!(args.iter().any(|a| a == "-4"), "{args:?}");
+        assert!(args.iter().any(|a| a == "-L"), "{args:?}");
+        assert!(args.iter().any(|a| a.contains("pixie/0.3")), "{args:?}");
     }
 }
