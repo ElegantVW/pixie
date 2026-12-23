@@ -2,7 +2,11 @@
 
 **Role:** Local AI familiar with tools (files, shell, house spells), fully offline. `pixie` / `pixie "…"`; llama-server on `127.0.0.1:8080` via `menagerie`.
 
-**Status:** Rust engine (v0.3.21). Python `bin/pixie` retired. Menagerie / ask / imp stay Python in this pass.
+**Status:** Rust engine (v0.3.22). Python `bin/pixie` retired. Menagerie / ask / imp stay Python in this pass.
+
+## Current
+
+- **Slash commands** (v0.3.22): typing `/` in the prompt opens a floating command menu above the prompt box — live-filtered as you type, Up/Down to select, Tab completes (arg commands leave a trailing space), Enter executes exact commands or completes. `/help`, `/model [name]` (Menagerie mouth-hop), `/rune <chat|deep|build|plan>`, `/sudo`, `/voice [on|off]`, `/compact`, `/sparkle`, `/verbose`, `/new`. Unknown commands stay local (never sent to the model). `/model`, `/rune`, `/new` refused in contact sessions.
 
 ## Current
 

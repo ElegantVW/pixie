@@ -25,7 +25,7 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Position, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph, Wrap},
+    widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Wrap},
     Frame, Terminal,
 };
 use serde_json::{json, Value};
@@ -144,6 +144,7 @@ struct App {
     chat: Vec<ChatEntry>,
     buf: String,
     cursor: usize,
+    slash_idx: usize,
     rune_idx: usize,
     session_id: String,
     session_name: String,
@@ -397,6 +398,7 @@ fn run_inner(
         chat,
         buf: String::new(),
         cursor: 0,
+        slash_idx: 0,
         rune_idx,
         session_id,
         session_name,
@@ -1110,6 +1112,10 @@ fn handle_key(app: &mut App, k: KeyEvent) -> anyhow::Result<KeyOut> {
     }
 
     if crate::grove_keys::is_cycle_next(k.code, k.modifiers) {
+        if app.buf.starts_with('/') {
+            slash_complete(app);
+            return Ok(KeyOut::Continue);
+        }
         let from = app.rune_key();
         app.rune_idx = runes::next_idx(app.rune_idx);
         let to = app.rune_key();
@@ -1231,9 +1237,29 @@ fn handle_key(app: &mut App, k: KeyEvent) -> anyhow::Result<KeyOut> {
             } else {
                 let text = app.buf.trim().to_string();
                 if !text.is_empty() || !app.pending_files.is_empty() {
-                    app.buf.clear();
-                    app.cursor = 0;
-                    send(app, &text);
+                    if text.starts_with('/') {
+                        let word = text[1..]
+                            .trim_start()
+                            .split_whitespace()
+                            .next()
+                            .unwrap_or("")
+                            .to_string();
+                        let exact = !word.is_empty()
+                            && SLASH_COMMANDS
+                                .iter()
+                                .any(|(n, _)| n.split(' ').next() == Some(word.as_str()));
+                        if exact {
+                            app.buf.clear();
+                            app.cursor = 0;
+                            handle_slash(app, &text);
+                        } else {
+                            slash_complete(app);
+                        }
+                    } else {
+                        app.buf.clear();
+                        app.cursor = 0;
+                        send(app, &text);
+                    }
                 }
             }
         }
@@ -1244,6 +1270,7 @@ fn handle_key(app: &mut App, k: KeyEvent) -> anyhow::Result<KeyOut> {
                 }
             } else {
                 delete_before(&mut app.buf, &mut app.cursor);
+                slash_hint(app);
             }
         }
         KeyCode::Delete => {
@@ -1275,10 +1302,31 @@ fn handle_key(app: &mut App, k: KeyEvent) -> anyhow::Result<KeyOut> {
                     &mut app.cursor,
                     &sanitize_input(&c.to_string()),
                 );
+                slash_hint(app);
             }
         }
-        KeyCode::Up => app.scroll = app.scroll.saturating_add(1),
-        KeyCode::Down => app.scroll = app.scroll.saturating_sub(1),
+        KeyCode::Up => {
+            if app.buf.starts_with('/') {
+                let typed = app.buf[1..].trim_start().to_string();
+                let n = slash_matches(&typed).len();
+                if n > 0 {
+                    app.slash_idx = (app.slash_idx + n - 1) % n;
+                }
+            } else {
+                app.scroll = app.scroll.saturating_add(1);
+            }
+        }
+        KeyCode::Down => {
+            if app.buf.starts_with('/') {
+                let typed = app.buf[1..].trim_start().to_string();
+                let n = slash_matches(&typed).len();
+                if n > 0 {
+                    app.slash_idx = (app.slash_idx + 1) % n;
+                }
+            } else {
+                app.scroll = app.scroll.saturating_sub(1);
+            }
+        }
         KeyCode::PageUp => app.scroll = app.scroll.saturating_add(5),
         KeyCode::PageDown => app.scroll = app.scroll.saturating_sub(5),
         _ => {}
@@ -1664,6 +1712,199 @@ fn toggle_sudo(app: &mut App) {
     }
     app.sudo_buf = Some(String::new());
     app.status = "sudo: enter password (sitting). less-safe available via code/config".into();
+}
+
+const SLASH_COMMANDS: [(&str, &str); 9] = [
+    ("help", "list commands"),
+    ("model [name]", "switch chat model (no arg cycles)"),
+    ("rune <chat|deep|build|plan>", "switch mode"),
+    ("sudo", "toggle sudo"),
+    ("voice [on|off]", "toggle voice output"),
+    ("compact", "braid a compact of this session"),
+    ("sparkle", "toggle sparkle"),
+    ("verbose", "toggle verbose"),
+    ("new", "start a fresh session"),
+];
+
+fn slash_matches(prefix: &str) -> Vec<&'static str> {
+    SLASH_COMMANDS
+        .iter()
+        .filter(|(name, _)| name.starts_with(prefix))
+        .map(|(name, _)| *name)
+        .collect()
+}
+
+fn slash_hint(app: &mut App) {
+    if !app.buf.starts_with('/') {
+        return;
+    }
+    let typed = app.buf[1..].trim_start().to_string();
+    let matches = slash_matches(&typed);
+    if matches.is_empty() {
+        app.status = format!("unknown command: /{typed} — try /help");
+    } else {
+        let list = matches
+            .iter()
+            .map(|m| format!("/{m}"))
+            .collect::<Vec<_>>()
+            .join("  ");
+        app.status = format!("{list}  (Tab completes)");
+    }
+}
+
+fn slash_complete(app: &mut App) {
+    let typed = app.buf[1..].trim_start().to_string();
+    let matches = slash_matches(&typed);
+    if matches.is_empty() {
+        app.status = format!("unknown command: /{typed} — try /help");
+        return;
+    }
+    let idx = app.slash_idx.min(matches.len() - 1);
+    let m = matches[idx];
+    let (word, trailing) = match m.split_once(' ') {
+        Some((w, _)) => (w, " "),
+        None => (m, ""),
+    };
+    app.buf = format!("/{word}{trailing}");
+    app.cursor = app.buf.chars().count();
+    app.status = format!("/{m}");
+}
+
+fn handle_slash(app: &mut App, text: &str) {
+    let body = text.trim_start_matches('/');
+    let mut parts = body.split_whitespace();
+    let Some(cmd) = parts.next() else {
+        app.status = "empty command — try /help".into();
+        return;
+    };
+    let arg = parts.next();
+    match cmd {
+        "help" => {
+            let list = SLASH_COMMANDS
+                .iter()
+                .map(|(n, _)| format!("/{n}"))
+                .collect::<Vec<_>>()
+                .join("  ");
+            app.status = format!("commands: {list}");
+        }
+        "model" => {
+            if app.contact.is_some() {
+                app.status = "/model is unavailable in a contact session".into();
+                return;
+            }
+            let names = prefs::chat_model_names();
+            if names.is_empty() {
+                app.status = "no chat models registered".into();
+                return;
+            }
+            match arg {
+                Some(want) => match names.iter().find(|n| n.starts_with(want)) {
+                    Some(n) => {
+                        app.mouth.model = n.clone();
+                        app.status = format!("model → {n}");
+                        apply_mouth_async(app);
+                    }
+                    None => {
+                        app.status = format!("no model matching {want}; known: {}", names.join(", "))
+                    }
+                },
+                None => {
+                    let i = names
+                        .iter()
+                        .position(|n| *n == app.mouth.model)
+                        .map(|v| v as i32)
+                        .unwrap_or(-1);
+                    let n = names.len() as i32;
+                    let j = (i + 1).rem_euclid(n) as usize;
+                    app.mouth.model = names[j].clone();
+                    app.status = format!("model → {}", names[j]);
+                    apply_mouth_async(app);
+                }
+            }
+        }
+        "rune" => {
+            if app.contact.is_some() {
+                app.status = "/rune is unavailable in a contact session".into();
+                return;
+            }
+            let key = match arg.map(|s| s.to_lowercase()).as_deref() {
+                Some("chat") => Some(RuneKey::Chat),
+                Some("deep") => Some(RuneKey::Deep),
+                Some("build") => Some(RuneKey::Build),
+                Some("plan") => Some(RuneKey::Plan),
+                _ => None,
+            };
+            match key {
+                Some(k) => {
+                    let from = app.rune_key();
+                    app.rune_idx = runes::idx_of(k);
+                    if from != k {
+                        mind::append_transition(
+                            &app.session_id,
+                            from.as_str(),
+                            k.as_str(),
+                            "slash_rune",
+                            &format!("Switched modes: {} → {} (/rune).", from.as_str(), k.as_str()),
+                            None,
+                        );
+                    }
+                    app.status = format!("rune → {}", k.as_str());
+                    hop_role_for_rune(app);
+                }
+                None => app.status = "usage: /rune <chat|deep|build|plan>".into(),
+            }
+        }
+        "sudo" => toggle_sudo(app),
+        "voice" => {
+            match arg {
+                Some("on") => app.speak_on = true,
+                Some("off") => app.speak_on = false,
+                _ => app.speak_on = !app.speak_on,
+            }
+            persist_ui(app);
+            app.status = format!(
+                "voice output is now {}",
+                if app.speak_on { "on" } else { "off" }
+            );
+        }
+        "compact" => {
+            if app.compacting {
+                app.status = "already braiding a compact".into();
+            } else {
+                maybe_compact(app);
+            }
+        }
+        "sparkle" => {
+            app.sparkle = !app.sparkle;
+            persist_ui(app);
+            app.status = format!("sparkle is now {}", if app.sparkle { "on" } else { "off" });
+        }
+        "verbose" => {
+            app.verbose = !app.verbose;
+            persist_ui(app);
+            app.status = format!("verbose is now {}", if app.verbose { "on" } else { "off" });
+        }
+        "new" => {
+            if app.contact.is_some() {
+                app.status = "/new is unavailable in a contact session".into();
+                return;
+            }
+            if app.busy || app.mouth_busy {
+                app.status = "pixie is busy — wait for the reply".into();
+                return;
+            }
+            let id = chrono_id();
+            app.session_id = id.clone();
+            app.session_name = id;
+            app.chat.clear();
+            app.scroll = 0;
+            app.session_idx = 0;
+            app.status = "fresh session started".into();
+        }
+        other => {
+            app.status = format!("unknown command: /{other} — try /help");
+        }
+    }
 }
 
 fn open_persona(app: &mut App) {
@@ -2603,6 +2844,8 @@ fn draw(f: &mut Frame, app: &mut App) {
         }
     }
 
+    draw_slash_menu(f, size, chunks[2], app);
+
     let pills: Vec<Span> = runes
         .iter()
         .enumerate()
@@ -3146,6 +3389,66 @@ fn draw_look(f: &mut Frame, area: Rect, app: &mut App) {
         .wrap(Wrap { trim: false })
         .scroll((scroll, 0));
     f.render_widget(para, area);
+}
+
+fn draw_slash_menu(f: &mut Frame, area: Rect, prompt: Rect, app: &App) {
+    if !app.buf.starts_with('/')
+        || app.splash
+        || app.options
+        || app.session_menu
+        || app.door
+        || app.plan_menu
+    {
+        return;
+    }
+    let typed = app.buf[1..].trim_start().to_string();
+    let matches = slash_matches(&typed);
+    if matches.is_empty() {
+        return;
+    }
+    let rows = matches.len() as u16;
+    let h = (rows + 2).min(area.height.saturating_sub(1));
+    let w = 56.min(area.width.saturating_sub(2));
+    if w == 0 || h < 3 {
+        return;
+    }
+    let y = prompt.y.saturating_sub(h);
+    let rect = Rect {
+        x: prompt.x,
+        y,
+        width: w,
+        height: h,
+    };
+    f.render_widget(Clear, rect);
+    let sel = app.slash_idx.min(matches.len() - 1);
+    let items: Vec<ListItem> = matches
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let desc = SLASH_COMMANDS
+                .iter()
+                .find(|(n, _)| n == m)
+                .map(|(_, d)| *d)
+                .unwrap_or("");
+            let style = if i == sel {
+                Style::default().fg(PINK).add_modifier(Modifier::REVERSED)
+            } else {
+                Style::default().fg(SILVER)
+            };
+            ListItem::new(Line::from(Span::styled(
+                format!(" /{m} — {desc} "),
+                style,
+            )))
+        })
+        .collect();
+    let list = List::new(items).block(
+        Block::default()
+            .title(" commands ")
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(BLUSH))
+            .border_set(chrome::border_set()),
+    );
+    f.render_widget(list, rect);
 }
 
 fn draw_chat(f: &mut Frame, area: Rect, app: &mut App, rune_name: &str) {

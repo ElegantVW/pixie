@@ -1,5 +1,12 @@
 # Pixie changelog
 
+## v0.3.22 slash commands (2026-12-23)
+
+- The TUI prompt now has a **slash-command system** with a floating popup: typing `/` opens a bordered command menu above the prompt box (matching commands + descriptions, live-filtered as you type, Up/Down to move, Tab to complete, Enter executes an exact command or completes an incomplete one). Unknown commands no longer fall through to the model as chat text.
+- Commands: `/help`, `/model [name]` (prefix-matches registered chat models, no arg cycles; applies through the Menagerie mouth-hop), `/rune <chat|deep|build|plan>` (same hop and transition logging as Tab cycling), `/sudo` (same ticket flow as Options), `/voice [on|off]`, `/compact` (real session compaction), `/sparkle`, `/verbose`, `/new` (fresh session in place, refused while busy). Arg-taking completions leave a trailing space ready for the argument.
+- Toggles persist to prefs like the Options menu. `/model`, `/rune` and `/new` are refused inside WhatsApp contact sessions.
+- Removed the dead `src/command.rs` stub parser (was never a module) and the unreachable half of the old inline slash branch that referenced a nonexistent `App::compact` field — the tree did not compile before this release, which is why Build-rune sessions could not rebuild Pixie herself.
+
 ## v0.3.21 research hop (2026-11-07)
 
 - `curl_get` forces IPv4 (`-4`) so Wikimedia/DDG AAAA does not stall on a ULA-only hop.
