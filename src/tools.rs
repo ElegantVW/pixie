@@ -27,6 +27,60 @@ fn set_touch(t: FileTouch) {
     TOUCH.with(|c| *c.borrow_mut() = Some(t));
 }
 
+/// Undo journal: prior content of every file the tools touched, newest last.
+/// `previous: None` means the tool created the file (undo deletes it).
+struct UndoEntry {
+    path: String,
+    previous: Option<Vec<u8>>,
+}
+
+const UNDO_CAP: usize = 25;
+
+fn undo_stack() -> &'static std::sync::Mutex<Vec<UndoEntry>> {
+    static STACK: std::sync::OnceLock<std::sync::Mutex<Vec<UndoEntry>>> =
+        std::sync::OnceLock::new();
+    STACK.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+fn push_undo(path: &Path, previous: Option<Vec<u8>>) {
+    let mut stack = undo_stack().lock().unwrap_or_else(|e| e.into_inner());
+    if stack.len() >= UNDO_CAP {
+        stack.remove(0);
+    }
+    stack.push(UndoEntry {
+        path: path.display().to_string(),
+        previous,
+    });
+}
+
+/// Revert the most recent file touch. Returns a human summary.
+pub fn undo_last() -> Result<String, String> {
+    let entry = {
+        let mut stack = undo_stack().lock().unwrap_or_else(|e| e.into_inner());
+        stack.pop()
+    };
+    let Some(entry) = entry else {
+        return Err("nothing to undo in this run".into());
+    };
+    match paths::assert_allowed(&entry.path) {
+        Err(e) => return Err(format!("undo refused for {}: {e}", entry.path)),
+        Ok(p) => {
+            let outcome = match &entry.previous {
+                Some(bytes) => fs::write(&p, bytes)
+                    .map(|_| format!("restored previous content of {}", entry.path))
+                    .map_err(|e| e.to_string()),
+                None => fs::remove_file(&p)
+                    .map(|_| format!("deleted {} (was created)", entry.path))
+                    .map_err(|e| e.to_string()),
+            };
+            match outcome {
+                Ok(msg) => Ok(msg),
+                Err(e) => Err(format!("undo failed for {}: {e}", entry.path)),
+            }
+        }
+    }
+}
+
 const TOOL_RESULT_CAP: usize = 1200;
 const TOOL_ROUND_CAP: usize = 4000;
 
@@ -595,6 +649,7 @@ pub fn run_tool(
                         .unwrap_or(false);
                     match fs::write(&p, content) {
                         Ok(()) => {
+                            push_undo(&p, old_bytes.clone());
                             let created = !existed;
                             let (added, deleted, lines, binary) = if binary_old {
                                 (0usize, 0usize, Vec::new(), true)
@@ -666,6 +721,7 @@ pub fn run_tool(
                                 match fs::write(&p, &content) {
                                     Err(e) => json!({"error": e.to_string()}),
                                     Ok(()) => {
+                                        push_undo(&p, Some(text.clone().into_bytes()));
                                         let lines = diff::diff_text(&text, &content);
                                         let (added, deleted) = diff::counts(&lines);
                                         set_touch(FileTouch {
@@ -1879,7 +1935,7 @@ fn cancelled(cancel: Option<&AtomicBool>) -> bool {
         .unwrap_or(false)
 }
 
-fn generate_image(
+pub(crate) fn generate_image(
     wish: &str,
     cancel: Option<&AtomicBool>,
     confirm: Option<&dyn Fn(&str, &Value) -> bool>,

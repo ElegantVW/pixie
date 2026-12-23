@@ -131,6 +131,7 @@ enum UiMsg {
         err: Option<String>,
         wrote_plan: bool,
     },
+    Idle,
 }
 
 struct LookState {
@@ -145,6 +146,7 @@ struct App {
     buf: String,
     cursor: usize,
     slash_idx: usize,
+    model_idx: usize,
     rune_idx: usize,
     session_id: String,
     session_name: String,
@@ -399,6 +401,7 @@ fn run_inner(
         buf: String::new(),
         cursor: 0,
         slash_idx: 0,
+        model_idx: 0,
         rune_idx,
         session_id,
         session_name,
@@ -793,6 +796,10 @@ fn handle_msg(app: &mut App, msg: UiMsg) {
                 app.status = e;
             }
         }
+        UiMsg::Idle => {
+            app.busy = false;
+            app.live.clear();
+        }
         UiMsg::Done {
             gen,
             text,
@@ -1112,6 +1119,15 @@ fn handle_key(app: &mut App, k: KeyEvent) -> anyhow::Result<KeyOut> {
     }
 
     if crate::grove_keys::is_cycle_next(k.code, k.modifiers) {
+        if model_menu_arg(app).is_some() {
+            let models = model_matches(app);
+            if let Some(sel) = models.get(app.model_idx.min(models.len().saturating_sub(1))) {
+                app.buf = format!("/model {sel}");
+                app.cursor = app.buf.chars().count();
+                app.status = format!("model → {sel}");
+            }
+            return Ok(KeyOut::Continue);
+        }
         if app.buf.starts_with('/') {
             slash_complete(app);
             return Ok(KeyOut::Continue);
@@ -1237,7 +1253,24 @@ fn handle_key(app: &mut App, k: KeyEvent) -> anyhow::Result<KeyOut> {
             } else {
                 let text = app.buf.trim().to_string();
                 if !text.is_empty() || !app.pending_files.is_empty() {
-                    if text.starts_with('/') {
+                    if let Some(arg) = model_menu_arg(app) {
+                        if app.contact.is_some() {
+                            app.status = "/model is unavailable in a contact session".into();
+                        } else {
+                            let models = model_matches(app);
+                            if models.is_empty() {
+                                app.status = format!("no model matching {arg}").into();
+                            } else {
+                                let sel =
+                                    models[app.model_idx.min(models.len() - 1)].clone();
+                                app.mouth.model = sel.clone();
+                                app.buf.clear();
+                                app.cursor = 0;
+                                app.status = format!("model → {sel}");
+                                apply_mouth_async(app);
+                            }
+                        }
+                    } else if text.starts_with('/') {
                         let word = text[1..]
                             .trim_start()
                             .split_whitespace()
@@ -1306,7 +1339,12 @@ fn handle_key(app: &mut App, k: KeyEvent) -> anyhow::Result<KeyOut> {
             }
         }
         KeyCode::Up => {
-            if app.buf.starts_with('/') {
+            if let Some(_) = model_menu_arg(app) {
+                let n = model_matches(app).len();
+                if n > 0 {
+                    app.model_idx = (app.model_idx + n - 1) % n;
+                }
+            } else if app.buf.starts_with('/') {
                 let typed = app.buf[1..].trim_start().to_string();
                 let n = slash_matches(&typed).len();
                 if n > 0 {
@@ -1317,7 +1355,12 @@ fn handle_key(app: &mut App, k: KeyEvent) -> anyhow::Result<KeyOut> {
             }
         }
         KeyCode::Down => {
-            if app.buf.starts_with('/') {
+            if let Some(_) = model_menu_arg(app) {
+                let n = model_matches(app).len();
+                if n > 0 {
+                    app.model_idx = (app.model_idx + 1) % n;
+                }
+            } else if app.buf.starts_with('/') {
                 let typed = app.buf[1..].trim_start().to_string();
                 let n = slash_matches(&typed).len();
                 if n > 0 {
@@ -1714,7 +1757,7 @@ fn toggle_sudo(app: &mut App) {
     app.status = "sudo: enter password (sitting). less-safe available via code/config".into();
 }
 
-const SLASH_COMMANDS: [(&str, &str); 9] = [
+const SLASH_COMMANDS: [(&str, &str); 11] = [
     ("help", "list commands"),
     ("model [name]", "switch chat model (no arg cycles)"),
     ("rune <chat|deep|build|plan>", "switch mode"),
@@ -1724,6 +1767,8 @@ const SLASH_COMMANDS: [(&str, &str); 9] = [
     ("sparkle", "toggle sparkle"),
     ("verbose", "toggle verbose"),
     ("new", "start a fresh session"),
+    ("undo", "revert the last file write"),
+    ("wish <prompt>", "paint an image"),
 ];
 
 fn slash_matches(prefix: &str) -> Vec<&'static str> {
@@ -1734,8 +1779,24 @@ fn slash_matches(prefix: &str) -> Vec<&'static str> {
         .collect()
 }
 
+/// The `/model <filter>` picker is active once a space follows the command.
+fn model_menu_arg(app: &App) -> Option<String> {
+    if !app.buf.starts_with("/model ") {
+        return None;
+    }
+    Some(app.buf["/model ".len()..].trim_start().to_string())
+}
+
+fn model_matches(app: &App) -> Vec<String> {
+    let t = model_menu_arg(app).unwrap_or_default().to_lowercase();
+    prefs::chat_model_names()
+        .into_iter()
+        .filter(|n| t.is_empty() || n.to_lowercase().contains(&t))
+        .collect()
+}
+
 fn slash_hint(app: &mut App) {
-    if !app.buf.starts_with('/') {
+    if !app.buf.starts_with('/') || model_menu_arg(app).is_some() {
         return;
     }
     let typed = app.buf[1..].trim_start().to_string();
@@ -1900,6 +1961,53 @@ fn handle_slash(app: &mut App, text: &str) {
             app.scroll = 0;
             app.session_idx = 0;
             app.status = "fresh session started".into();
+        }
+        "undo" => match tools::undo_last() {
+            Ok(msg) => app.status = msg,
+            Err(e) => app.status = e,
+        },
+        "wish" => {
+            let wish = body["wish".len()..].trim().to_string();
+            if wish.is_empty() {
+                app.status = "usage: /wish <what to draw>".into();
+                return;
+            }
+            if app.busy || app.mouth_busy {
+                app.status = "pixie is busy — wait for the reply".into();
+                return;
+            }
+            app.busy = true;
+            app.live = "wishing…".into();
+            let tx = app.tx.clone();
+            let gate = app.confirm.clone();
+            let cancel = app.abort.flag.clone();
+            std::thread::spawn(move || {
+                let confirm_fn =
+                    move |name: &str, args: &serde_json::Value| gate.ask(name, args);
+                let res = tools::generate_image(&wish, Some(&cancel), Some(&confirm_fn));
+                let (title, ok) = if res.get("error").is_some() {
+                    ("wish failed", false)
+                } else {
+                    ("painted the wish", true)
+                };
+                let body = match res.get("error").and_then(|x| x.as_str()) {
+                    Some(e) => format!("error: {e}"),
+                    None => format!(
+                        "painted: {}",
+                        res.get("path").and_then(|x| x.as_str()).unwrap_or("")
+                    ),
+                };
+                let file = tools::take_touch();
+                let _ = tx.send(UiMsg::Tool {
+                    title: title.into(),
+                    body,
+                    file,
+                    name: "generate_image".into(),
+                    think: String::new(),
+                    ok,
+                });
+                let _ = tx.send(UiMsg::Idle);
+            });
         }
         other => {
             app.status = format!("unknown command: /{other} — try /help");
@@ -3401,6 +3509,13 @@ fn draw_slash_menu(f: &mut Frame, area: Rect, prompt: Rect, app: &App) {
     {
         return;
     }
+    if model_menu_arg(app).is_some() {
+        let models = model_matches(app);
+        if !models.is_empty() {
+            draw_model_menu(f, area, prompt, app, &models);
+            return;
+        }
+    }
     let typed = app.buf[1..].trim_start().to_string();
     let matches = slash_matches(&typed);
     if matches.is_empty() {
@@ -3444,6 +3559,48 @@ fn draw_slash_menu(f: &mut Frame, area: Rect, prompt: Rect, app: &App) {
     let list = List::new(items).block(
         Block::default()
             .title(" commands ")
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(BLUSH))
+            .border_set(chrome::border_set()),
+    );
+    f.render_widget(list, rect);
+}
+
+fn draw_model_menu(f: &mut Frame, area: Rect, prompt: Rect, app: &App, models: &[String]) {
+    let visible = 8usize;
+    let sel = app.model_idx.min(models.len() - 1);
+    let start = sel.saturating_sub(visible - 1);
+    let shown = models.len().min(visible);
+    let rows = shown as u16;
+    let h = (rows + 2).min(area.height.saturating_sub(1));
+    let w = 64.min(area.width.saturating_sub(2));
+    if w == 0 || h < 3 {
+        return;
+    }
+    let y = prompt.y.saturating_sub(h);
+    let rect = Rect {
+        x: prompt.x,
+        y,
+        width: w,
+        height: h,
+    };
+    f.render_widget(Clear, rect);
+    let title = format!(" models {}/{} ", models.len(), prefs::chat_model_names().len());
+    let items: Vec<ListItem> = models[start..start + shown]
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let style = if start + i == sel {
+                Style::default().fg(PINK).add_modifier(Modifier::REVERSED)
+            } else {
+                Style::default().fg(SILVER)
+            };
+            ListItem::new(Line::from(Span::styled(format!(" {m} "), style)))
+        })
+        .collect();
+    let list = List::new(items).block(
+        Block::default()
+            .title(title)
             .borders(Borders::ALL)
             .border_style(Style::default().fg(BLUSH))
             .border_set(chrome::border_set()),

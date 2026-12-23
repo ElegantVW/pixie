@@ -1,5 +1,12 @@
 # Pixie changelog
 
+## v0.3.23 undo, wish, model picker (2026-12-23)
+
+- `/undo` — every local file Pixie writes or edits is journaled; `/undo` reverts the last file-touch card (repeated calls walk back one step at a time). Bash-written files stay out of the journal.
+- `/wish <prompt>` — image generation straight from the prompt: same `generate_image` path as chat (confirm-gated, abortable, paints the PNG in the braid).
+- `/model <filter>` — popup model picker: after a space, a floating menu lists the registered chat models matching the typed filter (substring, case-insensitive). Up/Down move, Tab completes the highlighted name, Enter selects it and applies the Menagerie mouth-hop. Bare `/model` + Enter keeps the old cycle behavior; the picker is refused in contact sessions like the command.
+- Slash hint no longer overwrites the status line while the model picker is up.
+
 ## v0.3.22 slash commands (2026-12-23)
 
 - The TUI prompt now has a **slash-command system** with a floating popup: typing `/` opens a bordered command menu above the prompt box (matching commands + descriptions, live-filtered as you type, Up/Down to move, Tab to complete, Enter executes an exact command or completes an incomplete one). Unknown commands no longer fall through to the model as chat text.
