@@ -169,6 +169,8 @@ pub fn unload() {
 pub struct StreamOut {
     pub text: String,
     pub err: Option<String>,
+    /// Server stopped at the max_tokens ceiling — the reply is a prefix.
+    pub truncated: bool,
 }
 
 pub fn stream_chat(
@@ -181,6 +183,7 @@ pub fn stream_chat(
         return StreamOut {
             text: String::new(),
             err: Some("invalid PIXIE_LLM_HOST or PIXIE_LLM_PORT".into()),
+        truncated: false,
         };
     };
     stream_chat_to(sock_addr, messages, tools, abort, on_chunk)
@@ -197,6 +200,7 @@ pub fn stream_chat_at(
         return StreamOut {
             text: String::new(),
             err: Some("invalid PIXIE_LLM_HOST".into()),
+        truncated: false,
         };
     };
     stream_chat_to(sock_addr, messages, tools, abort, on_chunk)
@@ -217,6 +221,7 @@ fn stream_chat_to(
             return StreamOut {
                 text: String::new(),
                 err: Some(e.to_string()),
+            truncated: false,
             };
         }
     };
@@ -230,6 +235,7 @@ fn stream_chat_to(
         return StreamOut {
             text: String::new(),
             err: Some(e.to_string()),
+        truncated: false,
         };
     }
     if let Ok(clone) = stream.try_clone() {
@@ -253,16 +259,19 @@ fn stream_chat_to(
                     return StreamOut {
                         text: String::new(),
                         err: None,
+                    truncated: false,
                     };
                 }
                 return StreamOut {
                     text: String::new(),
                     err: Some(e.to_string()),
+                truncated: false,
                 };
             }
         }
     }
     let mut full = String::new();
+    let mut truncated = false;
     let mut acc_tools: std::collections::BTreeMap<i64, (String, String)> =
         std::collections::BTreeMap::new();
     let mut line = String::new();
@@ -294,6 +303,9 @@ fn stream_chat_to(
             .unwrap_or_default()
         {
             let delta = ch.get("delta").cloned().unwrap_or(json!({}));
+            if ch.get("finish_reason").and_then(|x| x.as_str()) == Some("length") {
+                truncated = true;
+            }
             if let Some(tcs) = delta.get("tool_calls").and_then(|x| x.as_array()) {
                 for tc in tcs {
                     let idx = tc.get("index").and_then(|x| x.as_i64()).unwrap_or(0);
@@ -335,6 +347,7 @@ fn stream_chat_to(
     StreamOut {
         text: full,
         err: None,
+        truncated,
     }
 }
 
@@ -345,7 +358,7 @@ pub fn chat_payload(messages: &[Value], _tools: Option<Value>) -> Value {
     json!({
         "messages": messages,
         "temperature": 0.2,
-        "max_tokens": 2048,
+        "max_tokens": 8192,
         "stream": true,
     })
 }

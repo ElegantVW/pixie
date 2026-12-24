@@ -199,6 +199,18 @@ fn sidecar_log() -> PathBuf {
 const SENTENCE_FLOOR: usize = 12;
 const FIRST_CLAUSE_FLOOR: usize = 24;
 const WAV_RATE: u32 = 24_000;
+/// Fixed RNG seed so every clip sings with the same voice. 0 = non-deterministic,
+/// which made the VoiceDesign tongue roll a fresh timbre per sentence.
+const TTS_SEED: u32 = 42;
+
+/// A piece that is only digits and punctuation ("1", "2.", "3.14") is an
+/// enumerator or decimal — never a sentence on its own.
+fn enumerator_only(piece: &str) -> bool {
+    let t = piece.trim();
+    !t.is_empty()
+        && t.chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | ';' | ':' | '-' | '(' | ')'))
+}
 
 /// Pull complete sentences off `buf`. Remainder has no terminal `.?!` yet, or is under the floor.
 pub fn take_sentences(buf: &str) -> (Vec<String>, String) {
@@ -228,6 +240,12 @@ pub fn take_speech_units(buf: &str, first: bool) -> (Vec<String>, String) {
                 }
             }
             let piece = buf[start..end].trim();
+            if enumerator_only(piece) {
+                // "1." "2." "3.14" glue to the text that follows instead of
+                // becoming a spoken fragment of their own.
+                i += n;
+                continue;
+            }
             let need = if stop {
                 if first && out.is_empty() {
                     1
@@ -1035,6 +1053,8 @@ fn push_common(
     }
     argv.push("--speaker-identity".into());
     argv.push("synthetic".into());
+    argv.push("--seed".into());
+    argv.push(TTS_SEED.to_string());
     if tongue.has_instruct() {
         argv.push("--instruct".into());
         argv.push(tongue.instruct().into());
@@ -1624,6 +1644,24 @@ mod tests {
         assert!(!joined.contains("--no-gpu"), "{joined}");
         assert!(joined.contains("qwen3-tts-1.7b-voicedesign"), "{joined}");
         assert!(joined.contains("--codec-model"), "{joined}");
+    }
+
+    #[test]
+    fn enumerators_never_stand_alone() {
+        // "1." glues to its list item instead of becoming a spoken fragment.
+        let (got, rest) = take_speech_units("1. first start boiling an egg. 2. add the cabbage.", false);
+        assert!(
+            got.iter().all(|s| !enumerator_only(s)),
+            "{got:?}"
+        );
+        assert!(got[0].starts_with("1."), "{got:?}");
+        assert!(got[0].contains("boiling an egg"), "{got:?}");
+        let joined = got.join(" ") + " " + &rest;
+        assert!(joined.contains("add the cabbage"), "{joined}");
+        // decimals survive too
+        let (got, rest) = take_speech_units("Use 3.14 as pi today.", false);
+        assert!(got.len() == 1 && rest.trim().is_empty(), "{got:?} {rest:?}");
+        assert!(got[0].contains("3.14"), "{got:?}");
     }
 
     #[test]

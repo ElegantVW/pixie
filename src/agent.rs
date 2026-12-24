@@ -705,7 +705,16 @@ pub fn run_turn(
         }
 
         return TurnOut {
-            text: mind::cite_audit(&first, session_id, &[]),
+            text: {
+                let final_text = mind::cite_audit(&first, session_id, &[]);
+                if out.truncated {
+                    format!(
+                        "{final_text}\n\n…reply hit the token ceiling — say \"go on\" for the rest"
+                    )
+                } else {
+                    final_text
+                }
+            },
             think: think_txt,
             cancelled: false,
             err: None,

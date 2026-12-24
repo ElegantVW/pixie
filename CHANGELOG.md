@@ -1,5 +1,11 @@
 # Pixie changelog
 
+## v0.3.31 steady voice, honest ceilings (2026-12-24)
+
+- The tongue now sings with one voice: the TTS guest gets a fixed `--seed` (0 made the VoiceDesign tongue roll a fresh timbre for every sentence — the drift you could hear mid-reply). Verified deterministic: same text + seed twice produces identical audio apart from the watermark payload.
+- Numbered lists no longer shatter the speech units: "1." / "2." / "3.14" glue to the text that follows instead of becoming their own spoken fragments, so the tongue no longer stops mid-sentence and restarts on list-style answers.
+- Replies that hit the token ceiling are no longer silent about it: the ceiling went 2048 → 8192 tokens, `finish_reason: length` is detected in the stream, and a cut reply gets an honest "…reply hit the token ceiling — say \"go on\" for the rest" marker. If a reply still looks short *without* the marker, it is a display question, not a compute one.
+
 ## v0.3.30 image slot lives in menagerie (2026-12-24)
 
 - The chosen image model is now the menagerie `pixie` `image` slot, not a ui.json-only pref. `/image <name>` writes both (menagerie first, ui.json as fallback note if the steward refuses), so menagerie's per-function picker and Pixie's always agree, and other house tools can see which generator Pixie will use.
