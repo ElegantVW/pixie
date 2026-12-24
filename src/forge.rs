@@ -118,8 +118,9 @@ fn hand_for(model: std::path::PathBuf) -> Hand {
         // Qwen-Image 2.1 Turbo: distilled to 8 steps at CFG 1 with a fixed
         // sigma schedule; needs a Qwen3-VL text encoder and a separate VAE
         // (registered as `llm`/`vae` next to the model in menagerie).
+        // Registry keys have no extension; match on the file stem.
         let base = model
-            .file_name()
+            .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_string();

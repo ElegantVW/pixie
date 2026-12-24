@@ -1,5 +1,9 @@
 # Pixie changelog
 
+## v0.3.27 registry key fix (2026-12-24)
+
+- qwen-image companion lookup used the file *name* (with `.gguf`) against registry keys that carry no extension, so `/wish` failed with "no text encoder registered". Now matches on the file stem.
+
 ## v0.3.26 qwen-image forge (2026-12-24)
 
 - The forge knows Qwen-Image 2.1 Turbo now: standalone denoiser + Qwen3-VL text encoder (`--llm`) + separate VAE, 8 steps at CFG 1 on the checkpoint's fixed sigma schedule, flash attention, 1024×1024. Companion weights are registered on the model's menagerie entry (`llm`/`vae` keys); missing ones fail with an honest message instead of a silent empty output.
