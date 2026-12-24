@@ -1277,6 +1277,10 @@ pub fn ensure_tongue(tongue: Tongue) -> Result<(), String> {
     if cfg!(test) {
         return Ok(());
     }
+    // The lock is held across the whole spawn+wait: two concurrent ensures
+    // (startup mouth + first synth) used to both spawn, and the guests'
+    // SO_REUSEPORT let them share port 8084 — clips then bounced between two
+    // different models and one sentence came out in two voices.
     let mut g = sidecar_cell().lock().unwrap_or_else(|e| e.into_inner());
     reap_if_dead(&mut g);
     if g.child.is_some() && g.tongue == Some(tongue) && sidecar_up() {
@@ -1286,7 +1290,8 @@ pub fn ensure_tongue(tongue: Tongue) -> Result<(), String> {
         kill_child(&mut child);
     }
     g.tongue = None;
-    drop(g);
+    // A leaked guest (crashed ensure, overwritten handle) would still hold the
+    // port; clear any straggler before spawning so we own 8084 alone.
     if sidecar_up() {
         steal_port();
     }
@@ -1300,7 +1305,6 @@ pub fn ensure_tongue(tongue: Tongue) -> Result<(), String> {
         match spawn_sidecar(tongue, true) {
             Ok(mut child) => match wait_sidecar(&mut child, wait) {
                 Ok(()) => {
-                    let mut g = sidecar_cell().lock().unwrap_or_else(|e| e.into_inner());
                     g.child = Some(child);
                     g.tongue = Some(tongue);
                     return Ok(());
@@ -1324,7 +1328,6 @@ pub fn ensure_tongue(tongue: Tongue) -> Result<(), String> {
         kill_child(&mut child);
         return Err(last_err.unwrap_or(e));
     }
-    let mut g = sidecar_cell().lock().unwrap_or_else(|e| e.into_inner());
     g.child = Some(child);
     g.tongue = Some(tongue);
     Ok(())

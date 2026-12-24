@@ -770,13 +770,17 @@ fn handle_msg(app: &mut App, msg: UiMsg) {
                 return;
             }
             app.compacting = false;
-            if app.busy || app.chat.len() != at || text.trim().is_empty() {
+            if text.trim().is_empty() {
                 if !app.busy && app.status.starts_with("braiding") {
                     app.status.clear();
                 }
                 return;
             }
-            agent::commit_compact(&mut app.chat, &app.session_id, text);
+            // A snapshot older than the live chat is fine: the compact
+            // summarizes everything up to `at` and is inserted there, so
+            // turns that landed while it computed stay after the marker.
+            // Dropping the whole recap here used to lose most compactions.
+            agent::commit_compact(&mut app.chat, &app.session_id, text, at);
             app.status = "thread compacted".into();
         }
         UiMsg::Blurb { id, text } => {
@@ -2272,13 +2276,27 @@ fn maybe_compact(app: &mut App) {
     }
     app.compacting = true;
     app.status = "braiding a compact…".into();
-    let at = app.chat.len();
     let session = app.session_id.clone();
     let owned = app.chat.clone();
     let tx = app.tx.clone();
     std::thread::spawn(move || {
-        let text = agent::request_compact(&owned).unwrap_or_default();
-        let _ = tx.send(UiMsg::Compacted { session, text, at });
+        // The recap rides the same mouth as chat turns, so it queues behind
+        // them; a 30s timeout used to kill it every busy moment. Retry a few
+        // times before giving up — the queue always drains eventually.
+        let mut text = String::new();
+        for attempt in 0..3 {
+            if attempt > 0 {
+                std::thread::sleep(std::time::Duration::from_secs(10));
+            }
+            if !agent::should_compact(&owned) {
+                break;
+            }
+            text = agent::request_compact(&owned).unwrap_or_default();
+            if !text.trim().is_empty() {
+                break;
+            }
+        }
+        let _ = tx.send(UiMsg::Compacted { session, text, at: owned.len() });
     });
 }
 

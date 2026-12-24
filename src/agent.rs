@@ -329,7 +329,7 @@ pub fn request_compact(chat: &[ChatEntry]) -> Option<String> {
         }),
         json!({"role": "user", "content": seed}),
     ];
-    let raw = llm::complete_on_if_up(llm::port()?, &msgs, 400, 30)?;
+    let raw = llm::complete_on_if_up_temp(llm::port()?, &msgs, 800, 120, 0.2)?;
     let text = mind::scrub_compact(&raw);
     if text.trim().is_empty() {
         None
@@ -338,8 +338,12 @@ pub fn request_compact(chat: &[ChatEntry]) -> Option<String> {
     }
 }
 
-pub fn commit_compact(chat: &mut Vec<ChatEntry>, session_id: &str, text: String) {
-    chat.push(ChatEntry::Compact { text: text.clone() });
+/// Insert the compact at its snapshot position `at`: it summarizes
+/// chat[0..at], so turns that landed while the recap was computing stay
+/// after the marker and keep their place in the model's window.
+pub fn commit_compact(chat: &mut Vec<ChatEntry>, session_id: &str, text: String, at: usize) {
+    let at = at.min(chat.len());
+    chat.insert(at, ChatEntry::Compact { text: text.clone() });
     mind::append_session(
         session_id,
         &SessionRec {
@@ -983,6 +987,34 @@ mod tests {
         assert!(after.contains("you: and then"), "{after}");
         assert!(!after.contains("tool:execute_bash"), "{after}");
         assert!(thread_pct(&chat) < 70);
+    }
+
+    #[test]
+    fn compact_commits_at_its_snapshot_point() {
+        // The recap covers chat[0..at]; turns that landed while it computed
+        // must stay after the marker and keep their place in the window.
+        let mut chat = vec![ChatEntry::you("first task")];
+        chat.push(ChatEntry::Assistant {
+            text: "done, the hearth is warm".into(),
+            clock: String::new(),
+            think: String::new(),
+            cancelled: false,
+        });
+        let at = chat.len();
+        // simulate the chat growing while the recap thread was running
+        chat.push(ChatEntry::you("a newer task"));
+        chat.push(ChatEntry::Assistant {
+            text: "also done".into(),
+            clock: String::new(),
+            think: String::new(),
+            cancelled: false,
+        });
+        commit_compact(&mut chat, "s", "recap of the first task".into(), at);
+        let idx = last_compact_idx(&chat).unwrap();
+        assert_eq!(idx, at, "compact sits at its snapshot point");
+        let after = compact_seed_text(&chat);
+        assert!(after.contains("you: a newer task"), "{after}");
+        assert!(!after.contains("first task"), "{after}");
     }
 
     #[test]

@@ -1,5 +1,11 @@
 # Pixie changelog
 
+## v0.3.33 one tongue, compacts that land (2026-12-24)
+
+- Two tongue guests could end up sharing port 8084 (SO_REUSEPORT) and the kernel bounced each clip's connection between them — one sentence, two voices. `ensure_tongue` now holds its lock across the whole spawn+wait, and clears any leaked guest before spawning, so exactly one server ever owns the port.
+- The vibe tongue never spoke: its model file was a truncated download (176 MB of ~698 MB — the loader refused it with a tensor-bounds error). Re-fetched `vibevoice-realtime-0.5b-q4_k.gguf` from the engine author's repo (cstr/vibevoice-realtime-0.5b-GGUF) and verified a real synthesis.
+- Compaction mostly failed silently: the recap rode the chat mouth with a 30 s timeout (killed whenever a turn was in flight), never retried, and was thrown away if any entry landed mid-run. Now: 120 s timeout at temperature 0.2 with an 800-token cap, three attempts, and the compact commits at its snapshot point instead of being discarded — turns that land while it computes keep their place in the window. 159 tests pass.
+
 ## v0.3.32 bubbles that draw what they measure (2026-12-24)
 
 - The bubble renderer and the height estimate disagreed: heights used Pixie's hard column wrap, the render used ratatui's word wrap — different algorithms that can produce different line counts, so the tail of long replies could fall off the bottom of its bubble. Both now run through one span-aware `wrap_line`, so what is measured is exactly what is drawn (diff colors and kitty image placeholders ride through intact).
