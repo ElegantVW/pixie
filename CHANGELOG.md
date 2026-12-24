@@ -1,5 +1,11 @@
 # Pixie changelog
 
+## v0.3.32 bubbles that draw what they measure (2026-12-24)
+
+- The bubble renderer and the height estimate disagreed: heights used Pixie's hard column wrap, the render used ratatui's word wrap — different algorithms that can produce different line counts, so the tail of long replies could fall off the bottom of its bubble. Both now run through one span-aware `wrap_line`, so what is measured is exactly what is drawn (diff colors and kitty image placeholders ride through intact).
+- Zoom-out guard: a narrow chat pane (heavy ctrl+-) could hit a `clamp` with min > max and panic mid-frame; the bubble width clamp is now legal at any pane width.
+- Zoom-friendly by construction: wrapping is by display columns (wide CJK/emoji counted correctly), so terminal font zoom in either direction just reflows — nothing clips.
+
 ## v0.3.31 steady voice, honest ceilings (2026-12-24)
 
 - The tongue now sings with one voice: the TTS guest gets a fixed `--seed` (0 made the VoiceDesign tongue roll a fresh timbre for every sentence — the drift you could hear mid-reply). Verified deterministic: same text + seed twice produces identical audio apart from the watermark payload.

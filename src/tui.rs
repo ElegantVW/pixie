@@ -3851,8 +3851,10 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &mut App, rune_name: &str) {
     let bubbles = collect_bubbles(app, inner.width);
     let mut heights = Vec::new();
     for b in &bubbles {
-        let max_w =
-            ((inner.width as u32 * b.max_frac as u32) / 100).clamp(12, inner.width as u32) as u16;
+        // .max(12) on the upper bound keeps clamp legal on narrow grids
+        // (heavy zoom-out can drop the chat pane under 12 columns).
+        let max_w = ((inner.width as u32 * b.max_frac as u32) / 100)
+            .clamp(12, (inner.width as u32).max(12)) as u16;
         let body = bubble_body_text(b);
         let w = chrome::bubble_width(&body, max_w, 12).min(inner.width);
         let inner_w = w.saturating_sub(2).max(1) as usize;
@@ -4262,6 +4264,63 @@ fn wrap_plain(text: &str) -> Vec<Line<'static>> {
     text.lines().map(|l| Line::from(l.to_string())).collect()
 }
 
+/// Wrap one display line to `width` columns, carrying span styles through the
+/// breaks. This is the *only* wrap: the height estimate and the render both
+/// run through it, so a bubble is never taller or shorter than it draws.
+/// (ratatui's own `Wrap` word-wraps by different rules and disagreed with the
+/// old estimate — long replies could lose their last lines.)
+fn wrap_line(line: &Line<'_>, width: usize) -> Vec<Line<'static>> {
+    let width = width.max(1);
+    let text = line.to_string();
+    if text.is_empty() {
+        return vec![Line::from("")];
+    }
+    if text.contains(kitty::PLACEHOLDER) {
+        // Kitty image placeholders must never be re-wrapped; copy owned.
+        let owned: Vec<Span<'static>> = line
+            .spans
+            .iter()
+            .map(|s| Span::styled(s.content.to_string(), s.style))
+            .collect();
+        return vec![Line::from(owned)];
+    }
+    let mut out: Vec<Line<'static>> = Vec::new();
+    let mut cur: Vec<Span<'static>> = Vec::new();
+    let mut cur_w = 0usize;
+    for span in &line.spans {
+        let style = span.style;
+        for ch in span.content.chars() {
+            if ch == '\n' {
+                if cur.is_empty() {
+                    out.push(Line::from(""));
+                } else {
+                    out.push(Line::from(std::mem::take(&mut cur)));
+                }
+                cur_w = 0;
+                continue;
+            }
+            let w = chrome::ch_cols(ch);
+            if w > 0 && cur_w + w > width && !cur.is_empty() {
+                out.push(Line::from(std::mem::take(&mut cur)));
+                cur_w = 0;
+            }
+            match cur.last_mut() {
+                Some(last) if last.style == style => last.content.to_mut().push(ch),
+                _ => cur.push(Span::styled(ch.to_string(), style)),
+            }
+            cur_w = cur_w.saturating_add(w);
+        }
+    }
+    if cur.is_empty() {
+        if out.is_empty() {
+            out.push(Line::from(""));
+        }
+    } else {
+        out.push(Line::from(cur));
+    }
+    out
+}
+
 fn bubble_body_text(b: &Bubble) -> String {
     let mut s = b.title.clone();
     for line in &b.lines {
@@ -4274,13 +4333,7 @@ fn bubble_body_text(b: &Bubble) -> String {
 fn wrapped_height(lines: &[Line<'static>], inner_w: usize) -> u16 {
     let mut n = 0u16;
     for line in lines {
-        let t = line.to_string();
-        if t.contains(kitty::PLACEHOLDER) {
-            n = n.saturating_add(1);
-            continue;
-        }
-        let chunks = chrome::wrap(&t, inner_w.max(1));
-        n = n.saturating_add(chunks.len().max(1) as u16);
+        n = n.saturating_add(wrap_line(line, inner_w).len().max(1) as u16);
     }
     n.max(1)
 }
@@ -4291,10 +4344,14 @@ fn render_bubble(f: &mut Frame, rect: Rect, b: &Bubble, file_sel: usize, skip: u
     } else {
         b.border
     };
-    let wrap = Wrap {
-        trim: false,
-    };
-    let para = Paragraph::new(b.lines.clone())
+    // Pre-wrap with the same function the height used — ratatui's Wrap
+    // word-wraps by different rules and could disagree with wrapped_height.
+    let inner_w = rect.width.saturating_sub(2).max(1) as usize;
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    for l in &b.lines {
+        lines.extend(wrap_line(l, inner_w));
+    }
+    let para = Paragraph::new(lines)
         .block(
             Block::default()
                 .title(b.title.clone())
@@ -4302,7 +4359,6 @@ fn render_bubble(f: &mut Frame, rect: Rect, b: &Bubble, file_sel: usize, skip: u
                 .border_style(Style::default().fg(border))
                 .border_set(chrome::border_set()),
         )
-        .wrap(wrap)
         .scroll((skip, 0));
     f.render_widget(para, rect);
 }
@@ -4327,9 +4383,71 @@ fn bubble_clip(y: i32, h: u16, inner_y: i32, bottom: i32) -> Option<(u16, u16, u
 mod tests {
     use super::{
         bubble_clip, entry_titles, mask_live_speech, pick_menu_buf, sanitize_input, slash_matches,
-        PickKind,
+        wrap_line, wrapped_height, PickKind,
     };
     use crate::agent::ChatEntry;
+
+    #[test]
+    fn wrap_line_matches_hard_wrap() {
+        let line = ratatui::text::Line::from("the quick brown fox jumps over the lazy dog");
+        let got = wrap_line(&line, 10);
+        let joined = got
+            .iter()
+            .map(|l| l.to_string())
+            .collect::<Vec<_>>()
+            .join("|");
+        assert_eq!(joined, "the quick |brown fox |jumps over| the lazy |dog");
+        // every piece fits the width by display columns
+        for l in &got {
+            assert!(crate::chrome::str_cols(&l.to_string()) <= 10, "{l:?}");
+        }
+    }
+
+    #[test]
+    fn wrap_line_keeps_span_styles_through_breaks() {
+        use ratatui::text::{Line, Span};
+        let styled = Span::styled("abcdef", ratatui::style::Style::default().fg(ratatui::style::Color::Red));
+        let line = Line::from(vec![Span::raw("x "), styled]);
+        let got = wrap_line(&line, 4);
+        assert_eq!(got.len(), 2, "{got:?}");
+        let flat: Vec<(String, _)> = got
+            .iter()
+            .flat_map(|l| l.spans.iter().map(|s| (s.content.to_string(), s.style)))
+            .collect();
+        // the red span survives the break, split across both lines
+        let red: String = flat
+            .iter()
+            .filter(|(_, st)| st.fg == Some(ratatui::style::Color::Red))
+            .map(|(t, _)| t.as_str())
+            .collect();
+        assert_eq!(red, "abcdef", "{flat:?}");
+        assert_eq!(got.len(), 2, "{got:?}");
+        for line in &got {
+            assert!(
+                line.spans.iter().any(|s| s.style.fg == Some(ratatui::style::Color::Red)),
+                "{line:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn wrap_line_wide_chars_never_overflow() {
+        let line = ratatui::text::Line::from("喵喵喵喵喵喵");
+        let got = wrap_line(&line, 5);
+        for l in &got {
+            assert!(crate::chrome::str_cols(&l.to_string()) <= 5, "{l:?}");
+        }
+    }
+
+    #[test]
+    fn wrapped_height_counts_the_same_lines_the_render_draws() {
+        let lines = vec![ratatui::text::Line::from(
+            "word ".repeat(30).trim_end().to_string(),
+        )];
+        let h = wrapped_height(&lines, 10);
+        let drawn = wrap_line(&lines[0], 10).len() as u16;
+        assert_eq!(h, drawn);
+    }
 
     #[test]
     fn slash_args_stay_known_commands() {
