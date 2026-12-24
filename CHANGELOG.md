@@ -1,5 +1,9 @@
 # Pixie changelog
 
+## v0.3.37 the pane turns to face the recap (2026-12-24)
+
+- A visible recap still hid in plain sight: the compact bubble is inserted at the snapshot point, mid-history, while the pane sat parked at the live bottom — so a successful compaction showed nothing where you were looking. When a recap lands with recaps visible, the pane now scrolls just far enough to park the newest recap's bottom at the pane bottom (one-shot, then normal scrolling resumes). The direct `/compact view|show|hide|on|off` toggle spells are back in the slash dispatcher as a belt-and-braces path beside the picker. 161 tests pass.
+
 ## v0.3.36 manual /compact works again (2026-12-24)
 
 - Braid-only compacts: after a successful compaction the window is light, so `should_compact` said "no" — and the manual `/compact` retry loop bowed to it and returned an empty recap without even trying. The gate is gone from `maybe_compact`; a hand-called compact always runs (auto-compact still gated by `should_compact` elsewhere), and `request_compact` still refuses an empty seed. 160 tests pass.

@@ -153,6 +153,7 @@ struct App {
     contact: Option<ContactProfile>,
     verbose: bool,
     show_compact: bool,
+    focus_compact: bool,
     sparkle: bool,
     speak_on: bool,
     tongue: crate::speak::Tongue,
@@ -459,6 +460,7 @@ fn run_inner(
         rx,
         tx,
         scroll: 0,
+        focus_compact: false,
         plan_menu: false,
         plan_idx: 0,
         session_menu: false,
@@ -785,6 +787,11 @@ fn handle_msg(app: &mut App, msg: UiMsg) {
             // Dropping the whole recap here used to lose most compactions.
             agent::commit_compact(&mut app.chat, &app.session_id, text, at);
             app.status = "thread compacted".into();
+            // The recap bubble sits at the snapshot point, mid-history; snap
+            // the pane onto it so a visible recap is actually seen.
+            if app.show_compact {
+                app.focus_compact = true;
+            }
         }
         UiMsg::Blurb { id, text } => {
             mind::set_summary(&id, &text, None);
@@ -1876,8 +1883,19 @@ impl PickKind {
     }
 }
 
-fn pick_menu_buf(buf: &str) -> Option<PickKind> {
-    for k in [
+/// Scroll offset that parks the newest recap bubble's bottom at the pane
+/// bottom: the sum of every bubble rendered below it, plus the gaps between.
+/// `entries` is (is_recap, height) per bubble, top to bottom.
+fn scroll_park_recap(entries: &[(bool, u16)]) -> u16 {
+    let Some(i) = entries.iter().rposition(|(recap, _)| *recap) else {
+        return 0;
+    };
+    let below: u16 = entries[i + 1..].iter().map(|(_, h)| *h).sum();
+    let gaps = (entries.len() - 1 - i) as u16;
+    below.saturating_add(gaps)
+}
+
+fn pick_menu_buf(buf: &str) -> Option<PickKind> {    for k in [
         PickKind::Chat,
         PickKind::Image,
         PickKind::Away,
@@ -2119,12 +2137,23 @@ fn handle_slash(app: &mut App, text: &str) {
                 if app.speak_on { "on" } else { "off" }
             );
         }
-        "compact" => {
-            // "/compact " (with a space) opens the action picker instead.
-            if app.compacting {
-                app.status = "already braiding a compact".into();
-            } else {
-                maybe_compact(app);
+        "compact" => match arg {
+            // "/compact " (with a space) opens the action picker instead;
+            // these spell the recap toggle directly, as in 0.3.34.
+            Some("view") | Some("show") | Some("hide") | Some("on") | Some("off") => {
+                app.show_compact = matches!(arg, Some("view") | Some("show") | Some("on"));
+                persist_ui(app);
+                app.status = format!(
+                    "compact recap is now {}",
+                    if app.show_compact { "visible" } else { "hidden" }
+                );
+            }
+            _ => {
+                if app.compacting {
+                    app.status = "already braiding a compact".into();
+                } else {
+                    maybe_compact(app);
+                }
             }
         }
         "sparkle" => {
@@ -3937,6 +3966,17 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &mut App, rune_name: &str) {
         .saturating_add(gaps);
     let view = inner.height;
     let max_scroll = total.saturating_sub(view);
+    if app.focus_compact && app.show_compact {
+        // Park the newest recap bubble's bottom at the pane bottom: scroll
+        // past everything rendered below it (heights + the gaps in between).
+        let entries: Vec<(bool, u16)> = bubbles
+            .iter()
+            .zip(heights.iter())
+            .map(|(b, (_, h))| (b.title.contains("compact"), *h))
+            .collect();
+        app.scroll = scroll_park_recap(&entries).min(max_scroll);
+        app.focus_compact = false;
+    }
     if app.scroll > max_scroll {
         app.scroll = max_scroll;
     }
@@ -4462,7 +4502,7 @@ fn bubble_clip(y: i32, h: u16, inner_y: i32, bottom: i32) -> Option<(u16, u16, u
 mod tests {
     use super::{
         bubble_clip, entry_titles, mask_live_speech, pick_menu_buf, sanitize_input, slash_matches,
-        wrap_line, wrapped_height, PickKind,
+        scroll_park_recap, wrap_line, wrapped_height, PickKind,
     };
     use crate::agent::ChatEntry;
 
@@ -4684,6 +4724,23 @@ mod tests {
         );
     }
 
+    #[test]
+    fn scroll_park_recap_lands_on_newest_recap() {
+        // no recap in the pane -> stay at the bottom
+        assert_eq!(scroll_park_recap(&[(false, 5), (false, 7)]), 0);
+        // recap last -> nothing below it, scroll 0
+        assert_eq!(scroll_park_recap(&[(false, 5), (true, 9)]), 0);
+        // two turns (5+7) plus two gaps under the recap
+        assert_eq!(
+            scroll_park_recap(&[(true, 9), (false, 5), (false, 7)]),
+            14
+        );
+        // the newest recap wins when several are visible
+        assert_eq!(
+            scroll_park_recap(&[(true, 9), (true, 3), (false, 5)]),
+            6
+        );
+    }
     #[test]
     fn mask_hides_json_tool_only() {
         let json = r#"{"name": "execute_bash", "arguments": {"command": "ls"}}"#;
