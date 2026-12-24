@@ -7,7 +7,7 @@
 ## Current
 
 - **Slash commands** (v0.3.22): typing `/` in the prompt opens a floating command menu above the prompt box — live-filtered as you type, Up/Down to select, Tab completes (arg commands leave a trailing space), Enter executes exact commands or completes. `/help`, `/model [name]` (Menagerie mouth-hop), `/rune <chat|deep|build|plan>`, `/sudo`, `/voice [on|off]`, `/compact`, `/sparkle`, `/verbose`, `/new`. Unknown commands stay local (never sent to the model). `/model`, `/rune`, `/new` refused in contact sessions.
-- **v0.3.23 additions:** `/undo` reverts the last file write/edit (journal of local file tools; bash writes are not undoable). `/wish <prompt>` paints an image through the chat `generate_image` path. `/model <filter>` opens a popup of matching chat models — filter as you type, Up/Down, Tab completes, Enter selects and hops the mouth; bare `/model` still cycles.
+- **v0.3.23 additions:** `/undo` reverts the last file write/edit (journal of local file tools; bash writes are not undoable). `/wish` paints an image through the chat `generate_image` path — everything after the command is the prompt. `/model <filter>` opens a popup of matching chat models — filter as you type, Up/Down, Tab completes, Enter selects and hops the mouth; bare `/model` still cycles.
 - **v0.3.24 additions:** title bar shows `~{used}/{ceiling} tok` beside the context meter. `/plan [view|drop|build]` views, drops, or approves the session plan (Build works the plan step by step). `/image [name]` picks the image generator for `/wish`/`generate_image` from menagerie's `kind: image` models. `/auto [model]` picks the Auto away-reply model instead of the default. All three share the `/model` popup picker; no-arg forms cycle.
 
 ## Current

@@ -1,5 +1,10 @@
 # Pixie changelog
 
+## v0.3.25 slash args just work (2026-12-23)
+
+- Typing arguments after a slash command no longer reads as "unknown command": matching is by the command word, so `/wish a cat on the moon` stays known all the way through. The live hint goes quiet once free text starts.
+- `/wish` menu entry reworded — everything after `/wish` is the prompt, no placeholder syntax to learn.
+
 ## v0.3.24 context tokens, /plan, model choice (2026-12-23)
 
 - **Context bar in tokens:** the chat title now shows `~{used}/{ceiling} tok` next to the prompt-window meter — estimated tokens used so far (chars/4) against the live model's context window (e.g. `~6.3k/16k tok`).

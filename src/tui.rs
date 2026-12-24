@@ -1783,11 +1783,20 @@ const SLASH_COMMANDS: [(&str, &str); 14] = [
     ("verbose", "toggle verbose"),
     ("new", "start a fresh session"),
     ("undo", "revert the last file write"),
-    ("wish <prompt>", "paint an image"),
+    ("wish ...", "paint an image — the rest of the line is the prompt"),
     ("plan [view|drop|build]", "show or manage the session plan"),
 ];
 
 fn slash_matches(prefix: &str) -> Vec<&'static str> {
+    if prefix.contains(char::is_whitespace) {
+        // Arguments in flight: match by the command word, ignore the text after it.
+        let word = prefix.split_whitespace().next().unwrap_or("");
+        return SLASH_COMMANDS
+            .iter()
+            .filter(|(name, _)| name.contains(' ') && name.split(' ').next() == Some(word))
+            .map(|(name, _)| *name)
+            .collect();
+    }
     SLASH_COMMANDS
         .iter()
         .filter(|(name, _)| name.starts_with(prefix))
@@ -1876,6 +1885,10 @@ fn slash_hint(app: &mut App) {
         return;
     }
     let typed = app.buf[1..].trim_start().to_string();
+    if typed.contains(char::is_whitespace) {
+        // Free text after the command word — not a place for command hints.
+        return;
+    }
     let matches = slash_matches(&typed);
     if matches.is_empty() {
         app.status = format!("unknown command: /{typed} — try /help");
@@ -4307,8 +4320,21 @@ fn bubble_clip(y: i32, h: u16, inner_y: i32, bottom: i32) -> Option<(u16, u16, u
 
 #[cfg(test)]
 mod tests {
-    use super::{bubble_clip, entry_titles, mask_live_speech, sanitize_input, pick_menu_buf, PickKind};
+    use super::{
+        bubble_clip, entry_titles, mask_live_speech, pick_menu_buf, sanitize_input, slash_matches,
+        PickKind,
+    };
     use crate::agent::ChatEntry;
+
+    #[test]
+    fn slash_args_stay_known_commands() {
+        assert_eq!(slash_matches("wish a cat on the moon"), vec!["wish ..."]);
+        assert_eq!(
+            slash_matches("rune"),
+            vec!["rune <chat|deep|build|plan>"]
+        );
+        assert!(slash_matches("bogus now").is_empty());
+    }
 
     #[test]
     fn picker_popup_covers_model_image_auto() {
