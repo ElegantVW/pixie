@@ -248,7 +248,9 @@ pub fn chat_model_names() -> Vec<String> {
                 || l.contains("sd-turbo")
                 || l.starts_with("sd_")
                 || l.contains("text-encoder")
-                || l.contains("mmproj"))
+                || l.contains("mmproj")
+                || l.contains("kokoro")
+                || l.contains("tts"))
         })
         .collect()
 }

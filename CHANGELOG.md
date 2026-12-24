@@ -1,5 +1,9 @@
 # Pixie changelog
 
+## v0.3.29 tts out of the chat list (2026-12-24)
+
+- `/model` (and the auto-reply picker) no longer offer TTS weights (`kokoro`, `qwen3-tts`); they pair with the menagerie upgrade that kind-guards slots and lists every tenant function.
+
 ## v0.3.28 encoder path fix (2026-12-24)
 
 - The qwen-image `llm` key names another registry entry; it is now resolved through the registry (falling back to a plain models-dir path) instead of being treated as a literal filename — the missing `-Q2_K.gguf` suffix made sd-cli fail with "the forge wrote no picture".
