@@ -1270,7 +1270,7 @@ fn handle_key(app: &mut App, k: KeyEvent) -> anyhow::Result<KeyOut> {
                             let arg = app.buf[kind.cmd().len()..].trim_start().to_string();
                             let models = pick_matches(app, kind);
                             if models.is_empty() {
-                                app.status = format!("no model matching {arg}").into();
+                                app.status = format!("no {} matching {arg}", kind.title()).into();
                             } else {
                                 let sel = models[app.model_idx.min(models.len() - 1)].clone();
                                 app.buf.clear();
@@ -1286,6 +1286,22 @@ fn handle_key(app: &mut App, k: KeyEvent) -> anyhow::Result<KeyOut> {
                                     }
                                     PickKind::Away => {
                                         app.status = set_pick_pref("auto_model", &sel, "auto reply");
+                                    }
+                                    PickKind::Compact => {
+                                        if sel.starts_with("braid") {
+                                            if app.compacting {
+                                                app.status = "already braiding a compact".into();
+                                            } else {
+                                                maybe_compact(app);
+                                            }
+                                        } else {
+                                            app.show_compact = !app.show_compact;
+                                            persist_ui(app);
+                                            app.status = format!(
+                                                "compact recap is now {}",
+                                                if app.show_compact { "visible" } else { "hidden" }
+                                            );
+                                        }
                                     }
                                 }
                             }
@@ -1526,7 +1542,7 @@ fn handle_sudo_prompt(app: &mut App, k: KeyEvent) -> anyhow::Result<KeyOut> {
 }
 
 fn options_n(app: &App) -> usize {
-    8 + 1 + app.priorities.len() + 8
+    8 + 1 + app.priorities.len() + 9
 }
 
 fn rest_base(app: &App) -> usize {
@@ -1619,6 +1635,10 @@ fn cycle_option(app: &mut App, dir: i32) {
             persist_ui(app);
         }
         _ if idx == rest + 7 => toggle_sudo(app),
+        _ if idx == rest + 8 => {
+            app.show_compact = !app.show_compact;
+            persist_ui(app);
+        }
         _ => {}
     }
 }
@@ -1686,6 +1706,14 @@ fn activate_option(app: &mut App) {
             );
         }
         _ if idx == rest + 7 => toggle_sudo(app),
+        _ if idx == rest + 8 => {
+            app.show_compact = !app.show_compact;
+            persist_ui(app);
+            app.status = format!(
+                "compact recap is now {}",
+                if app.show_compact { "visible" } else { "hidden" }
+            );
+        }
         _ => {}
     }
 }
@@ -1785,7 +1813,7 @@ const SLASH_COMMANDS: [(&str, &str); 14] = [
     ("rune <chat|deep|build|plan>", "switch mode"),
     ("sudo", "toggle sudo"),
     ("voice [on|off]", "toggle voice output"),
-    ("compact", "braid a compact · /compact view toggles the recap in the pane"),
+    ("compact ...", "braid a compact · pick braid or recap view"),
     ("sparkle", "toggle sparkle"),
     ("verbose", "toggle verbose"),
     ("new", "start a fresh session"),
@@ -1818,6 +1846,7 @@ enum PickKind {
     Chat,
     Image,
     Away,
+    Compact,
 }
 
 impl PickKind {
@@ -1826,6 +1855,7 @@ impl PickKind {
             PickKind::Chat => "/model ",
             PickKind::Image => "/image ",
             PickKind::Away => "/auto ",
+            PickKind::Compact => "/compact ",
         }
     }
     fn title(self) -> &'static str {
@@ -1833,6 +1863,7 @@ impl PickKind {
             PickKind::Chat => "models",
             PickKind::Image => "image models",
             PickKind::Away => "auto models",
+            PickKind::Compact => "compact",
         }
     }
     fn label(self) -> &'static str {
@@ -1840,12 +1871,18 @@ impl PickKind {
             PickKind::Chat => "model",
             PickKind::Image => "image",
             PickKind::Away => "auto reply",
+            PickKind::Compact => "compact",
         }
     }
 }
 
 fn pick_menu_buf(buf: &str) -> Option<PickKind> {
-    for k in [PickKind::Chat, PickKind::Image, PickKind::Away] {
+    for k in [
+        PickKind::Chat,
+        PickKind::Image,
+        PickKind::Away,
+        PickKind::Compact,
+    ] {
         if buf.starts_with(k.cmd()) {
             return Some(k);
         }
@@ -1862,6 +1899,10 @@ fn pick_matches(app: &App, kind: PickKind) -> Vec<String> {
     let names = match kind {
         PickKind::Chat | PickKind::Away => prefs::chat_model_names(),
         PickKind::Image => prefs::image_model_names(),
+        PickKind::Compact => vec![
+            "braid a compact now".to_string(),
+            "view the recap in the pane".to_string(),
+        ],
     };
     names
         .into_iter()
@@ -2078,21 +2119,12 @@ fn handle_slash(app: &mut App, text: &str) {
                 if app.speak_on { "on" } else { "off" }
             );
         }
-        "compact" => match arg {
-            Some("view") | Some("show") | Some("hide") | Some("on") | Some("off") => {
-                app.show_compact = matches!(arg, Some("view") | Some("show") | Some("on"));
-                persist_ui(app);
-                app.status = format!(
-                    "compact recap is now {}",
-                    if app.show_compact { "visible" } else { "hidden" }
-                );
-            }
-            _ => {
-                if app.compacting {
-                    app.status = "already braiding a compact".into();
-                } else {
-                    maybe_compact(app);
-                }
+        "compact" => {
+            // "/compact " (with a space) opens the action picker instead.
+            if app.compacting {
+                app.status = "already braiding a compact".into();
+            } else {
+                maybe_compact(app);
             }
         }
         "sparkle" => {
@@ -3436,6 +3468,10 @@ fn draw_options_card(f: &mut Frame, area: Rect, app: &mut App) {
         ("Audit", audit),
         ("LessSafe", less_safe),
         ("Sudo", privilege::status_label()),
+        (
+            "Compact",
+            if app.show_compact { "recap visible" } else { "recap hidden" },
+        ),
     ]);
     let mut t = String::from(
         "mouse/sliders-like ◀▶ or click  ·  enter toggle/apply\nSudo: off/ticket/sitting (less-safe optional)\n\n",
@@ -3802,6 +3838,7 @@ fn pick_total(kind: PickKind) -> usize {
     match kind {
         PickKind::Chat | PickKind::Away => prefs::chat_model_names().len(),
         PickKind::Image => prefs::image_model_names().len(),
+        PickKind::Compact => 2,
     }
 }
 
@@ -4509,6 +4546,23 @@ mod tests {
         assert_eq!(pick_menu_buf("/auto qwen"), Some(PickKind::Away));
         assert_eq!(pick_menu_buf("/model"), None);
         assert_eq!(pick_menu_buf("/help"), None);
+    }
+
+    #[test]
+    fn compact_picker_vs_braid() {
+        // "/compact" alone braids; "/compact " opens the action picker.
+        assert_eq!(pick_menu_buf("/compact"), None);
+        assert!(matches!(
+            pick_menu_buf("/compact "),
+            Some(PickKind::Compact)
+        ));
+        assert!(matches!(
+            pick_menu_buf("/compact view"),
+            Some(PickKind::Compact)
+        ));
+        // the hint advertises the picker, not a bare toggle
+        assert!(slash_matches("compact").contains(&"compact ..."));
+        assert!(slash_matches("compact view").contains(&"compact ..."));
     }
 
     #[test]

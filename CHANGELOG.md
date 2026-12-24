@@ -1,5 +1,9 @@
 # Pixie changelog
 
+## v0.3.35 /compact gets its own picker (2026-12-24)
+
+- `/compact` and `/compact view` were two different verbs wearing one word. Now `/compact` braids as before, and `/compact ` (space) pops a picker like `/model`: "braid a compact now" or "view the recap in the pane", arrow-key and type-to-filter. The options card gained a Compact row (recap visible/hidden, enter or ◀▶ toggles).
+
 ## v0.3.34 the compact recap can be seen (2026-12-24)
 
 - The compact blob used to be invisible — you could watch the bar drop and never know what the recap said. `/compact view` (or show/hide/on/off) toggles the recap as a dim "✦ compact ✦" bubble in the pane, persisted in ui.json like the other toggles; plain `/compact` still braids one.
