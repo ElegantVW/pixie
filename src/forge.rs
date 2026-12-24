@@ -74,6 +74,10 @@ pub struct Hand {
     pub steps: u32,
     pub cfg: f32,
     pub sampler: &'static str,
+    /// Text-encoder weights (qwen-image needs a Qwen3-VL `--llm`).
+    pub llm: Option<PathBuf>,
+    /// Standalone VAE (qwen-image decodes with a separate safetensors).
+    pub vae: Option<PathBuf>,
 }
 
 /// Best quality that fits an 8 GB AMD card after Pixie hops off.
@@ -105,6 +109,35 @@ pub fn best_hand() -> Result<Hand, String> {
 }
 
 fn hand_for(model: std::path::PathBuf) -> Hand {
+    let name = model
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    if name.contains("qwen-image") && !name.contains("text-encoder") {
+        // Qwen-Image 2.1 Turbo: distilled to 8 steps at CFG 1 with a fixed
+        // sigma schedule; needs a Qwen3-VL text encoder and a separate VAE
+        // (registered as `llm`/`vae` next to the model in menagerie).
+        let base = model
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_string();
+        let models = paths::home().join(".local/share/pixie/models");
+        let llm = crate::prefs::model_field(&base, "llm").map(|n| resolve_model(&n, &models));
+        let vae = crate::prefs::model_field(&base, "vae").map(|n| resolve_model(&n, &models));
+        return Hand {
+            model,
+            kind: "qwen-image",
+            width: 1024,
+            height: 1024,
+            steps: 8,
+            cfg: 1.0,
+            sampler: "euler",
+            llm,
+            vae,
+        };
+    }
     if is_turbo(&model) {
         Hand {
             model,
@@ -114,6 +147,8 @@ fn hand_for(model: std::path::PathBuf) -> Hand {
             steps: 4,
             cfg: 1.0,
             sampler: "euler",
+            llm: None,
+            vae: None,
         }
     } else {
         Hand {
@@ -124,7 +159,19 @@ fn hand_for(model: std::path::PathBuf) -> Hand {
             steps: 20,
             cfg: 7.0,
             sampler: "euler_a",
+            llm: None,
+            vae: None,
         }
+    }
+}
+
+/// Registry model names are relative to the models dir; so is the VAE.
+fn resolve_model(name: &str, models: &std::path::Path) -> std::path::PathBuf {
+    let p = std::path::PathBuf::from(name);
+    if p.is_absolute() {
+        p
+    } else {
+        models.join(p)
     }
 }
 
@@ -167,6 +214,46 @@ pub fn sd_argv(hand: &Hand, prompt: &str, out: &Path) -> Result<Vec<String>, Str
     } else {
         format!("{:.1}", hand.cfg)
     };
+    if hand.kind == "qwen-image" {
+        // Qwen-Image 2.1 Turbo: standalone denoiser + Qwen3-VL text encoder
+        // + separate VAE, 8 steps at CFG 1 on the checkpoint's sigma schedule.
+        let llm = hand.llm.as_ref().ok_or(
+            "no text encoder registered for this model — set the `llm` key on it in menagerie",
+        )?;
+        let vae = hand.vae.as_ref().ok_or(
+            "no VAE registered for this model — set the `vae` key on it in menagerie",
+        )?;
+        return Ok(vec![
+            "/usr/bin/env".into(),
+            format!("LD_LIBRARY_PATH={}", lib.display()),
+            bin.display().to_string(),
+            "--diffusion-model".into(),
+            hand.model.display().to_string(),
+            "--llm".into(),
+            llm.display().to_string(),
+            "--vae".into(),
+            vae.display().to_string(),
+            "-p".into(),
+            prompt.into(),
+            "--steps".into(),
+            hand.steps.to_string(),
+            "--cfg-scale".into(),
+            cfg,
+            "--sampling-method".into(),
+            hand.sampler.into(),
+            "--sigmas".into(),
+            "1.0,0.978453,0.95418,0.926626,0.89508,0.845148,0.704534,0.414568,0.0".into(),
+            "--diffusion-fa".into(),
+            "-W".into(),
+            hand.width.to_string(),
+            "-H".into(),
+            hand.height.to_string(),
+            "--seed".into(),
+            "-1".into(),
+            "-o".into(),
+            out.display().to_string(),
+        ]);
+    }
     // Imp's working argv. Extra clip/vae/rng/backend/offload flags painted white.
     Ok(vec![
         "/usr/bin/env".into(),
@@ -298,6 +385,8 @@ mod tests {
             steps: 4,
             cfg: 1.0,
             sampler: "euler",
+            llm: None,
+            vae: None,
         };
         // argv builder still requires the binary; check the strings we would pass
         assert_eq!(h.steps, 4);
@@ -315,10 +404,55 @@ mod tests {
             steps: 20,
             cfg: 7.0,
             sampler: "euler_a",
+            llm: None,
+            vae: None,
         };
         assert_eq!(h.steps, 20);
         assert_eq!(h.width, 1024);
         assert_eq!(h.sampler, "euler_a");
+    }
+
+    #[test]
+    fn qwen_image_argv_carries_the_pipeline() {
+        let tmp = std::env::temp_dir().join("pixie-qwen-argv-test.gguf");
+        std::fs::write(&tmp, b"stub").unwrap();
+        let h = Hand {
+            model: tmp,
+            kind: "qwen-image",
+            width: 1024,
+            height: 1024,
+            steps: 8,
+            cfg: 1.0,
+            sampler: "euler",
+            llm: Some(PathBuf::from("/m/Qwen3VL-8B-te.gguf")),
+            vae: Some(PathBuf::from("/m/vae/vae.safetensors")),
+        };
+        let a = sd_argv(&h, "a dragon", Path::new("/tmp/out.png")).unwrap();
+        let joined = a.join(" ");
+        assert!(joined.contains("--diffusion-model"), "{joined}");
+        assert!(joined.contains("--llm"), "{joined}");
+        assert!(joined.contains("--vae"), "{joined}");
+        assert!(joined.contains("--sigmas"), "{joined}");
+        assert!(joined.contains("--diffusion-fa"), "{joined}");
+        assert!(joined.contains("--sampling-method euler"), "{joined}");
+        // turbo 4-step law must not leak into the qwen schedule
+        assert!(!joined.contains("--steps 4"), "{joined}");
+    }
+
+    #[test]
+    fn qwen_image_hand_needs_encoder_and_vae() {
+        let h = Hand {
+            model: PathBuf::from("/m/Qwen-Image-2.1-Turbo-AD-Q2_K.gguf"),
+            kind: "qwen-image",
+            width: 1024,
+            height: 1024,
+            steps: 8,
+            cfg: 1.0,
+            sampler: "euler",
+            llm: None,
+            vae: None,
+        };
+        assert!(sd_argv(&h, "a dragon", Path::new("/tmp/out.png")).is_err());
     }
 
     #[test]
@@ -342,6 +476,8 @@ mod tests {
             steps: 20,
             cfg: 7.0,
             sampler: "euler_a",
+            llm: None,
+            vae: None,
         };
         let a = sd_argv(&h, "a dragon", Path::new("/tmp/out.png")).unwrap();
         let joined = a.join(" ");
@@ -367,6 +503,8 @@ mod tests {
             steps: 20,
             cfg: 7.0,
             sampler: "euler_a",
+            llm: None,
+            vae: None,
         };
         let err = sd_argv(&h, "a dragon", Path::new("/tmp/out.png")).unwrap_err();
         assert!(

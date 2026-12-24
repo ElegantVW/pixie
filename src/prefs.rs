@@ -246,7 +246,9 @@ pub fn chat_model_names() -> Vec<String> {
                 || l.contains("sdxl")
                 || l.contains("sd_turbo")
                 || l.contains("sd-turbo")
-                || l.starts_with("sd_"))
+                || l.starts_with("sd_")
+                || l.contains("text-encoder")
+                || l.contains("mmproj"))
         })
         .collect()
 }
@@ -259,7 +261,10 @@ pub fn image_model_names() -> Vec<String> {
         .and_then(|m| m.as_object())
         .map(|m| {
             m.iter()
-                .filter(|(_, x)| x.get("kind").and_then(|k| k.as_str()) == Some("image"))
+                .filter(|(n, x)| {
+                    x.get("kind").and_then(|k| k.as_str()) == Some("image")
+                        && !n.to_lowercase().contains("text-encoder")
+                })
                 .map(|(n, _)| n.clone())
                 .collect()
         })
@@ -274,6 +279,14 @@ pub fn model_path(name: &str) -> Option<std::path::PathBuf> {
         .pointer(&format!("/models/{name}/path"))
         .and_then(|x| x.as_str())
         .map(std::path::PathBuf::from)
+}
+
+/// Extra registry field on a model (e.g. a qwen-image denoiser's `llm`/`vae`).
+pub fn model_field(name: &str, field: &str) -> Option<String> {
+    read_reg()
+        .pointer(&format!("/models/{name}/{field}"))
+        .and_then(|x| x.as_str())
+        .map(str::to_string)
 }
 
 pub fn image_model() -> String {

@@ -1,5 +1,11 @@
 # Pixie changelog
 
+## v0.3.26 qwen-image forge (2026-12-24)
+
+- The forge knows Qwen-Image 2.1 Turbo now: standalone denoiser + Qwen3-VL text encoder (`--llm`) + separate VAE, 8 steps at CFG 1 on the checkpoint's fixed sigma schedule, flash attention, 1024×1024. Companion weights are registered on the model's menagerie entry (`llm`/`vae` keys); missing ones fail with an honest message instead of a silent empty output.
+- `/image` lists it like any other generator — pick it and `/wish` runs the whole pipeline through the usual hop (LLM parked → paint → Pixie wakes). Verified end to end on the house GPU: ~158 s per 1024² picture (13 s/step on Vulkan, VAE decode auto-tiles when memory is tight).
+- Housekeeping: the Qwen3-VL text-encoder gguf is renamed to what it actually is (`Qwen3VL-8B-Instruct-Uncensored-text-encoder-Q2_K`) and no longer shows up in the `/model` chat list or the `/image` generator list; chat models also exclude `mmproj` files.
+
 ## v0.3.25 slash args just work (2026-12-23)
 
 - Typing arguments after a slash command no longer reads as "unknown command": matching is by the command word, so `/wish a cat on the moon` stays known all the way through. The live hint goes quiet once free text starts.
