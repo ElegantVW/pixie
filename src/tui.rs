@@ -152,6 +152,7 @@ struct App {
     session_name: String,
     contact: Option<ContactProfile>,
     verbose: bool,
+    show_compact: bool,
     sparkle: bool,
     speak_on: bool,
     tongue: crate::speak::Tongue,
@@ -322,6 +323,7 @@ fn persist_ui(app: &App) {
     let prior = prefs::load_ui().unwrap_or_default();
     if let Err(error) = prefs::save_ui(&prefs::UiPrefs {
         verbose: app.verbose,
+        show_compact: app.show_compact,
         sparkle: app.sparkle,
         speak_on: app.speak_on,
         speak_kind: app.tongue.as_str().into(),
@@ -410,6 +412,7 @@ fn run_inner(
         session_name,
         contact: contact.clone(),
         verbose: verbose || ui.verbose,
+        show_compact: ui.show_compact,
         sparkle: ui.sparkle,
         speak_on: ui.speak_on,
         tongue: crate::speak::Tongue::from_str(&ui.speak_kind),
@@ -1782,7 +1785,7 @@ const SLASH_COMMANDS: [(&str, &str); 14] = [
     ("rune <chat|deep|build|plan>", "switch mode"),
     ("sudo", "toggle sudo"),
     ("voice [on|off]", "toggle voice output"),
-    ("compact", "braid a compact of this session"),
+    ("compact", "braid a compact · /compact view toggles the recap in the pane"),
     ("sparkle", "toggle sparkle"),
     ("verbose", "toggle verbose"),
     ("new", "start a fresh session"),
@@ -2075,11 +2078,21 @@ fn handle_slash(app: &mut App, text: &str) {
                 if app.speak_on { "on" } else { "off" }
             );
         }
-        "compact" => {
-            if app.compacting {
-                app.status = "already braiding a compact".into();
-            } else {
-                maybe_compact(app);
+        "compact" => match arg {
+            Some("view") | Some("show") | Some("hide") | Some("on") | Some("off") => {
+                app.show_compact = matches!(arg, Some("view") | Some("show") | Some("on"));
+                persist_ui(app);
+                app.status = format!(
+                    "compact recap is now {}",
+                    if app.show_compact { "visible" } else { "hidden" }
+                );
+            }
+            _ => {
+                if app.compacting {
+                    app.status = "already braiding a compact".into();
+                } else {
+                    maybe_compact(app);
+                }
             }
         }
         "sparkle" => {
@@ -3970,7 +3983,19 @@ fn collect_bubbles(app: &App, _width: u16) -> Vec<Bubble> {
                     place: None,
                 });
             }
-            ChatEntry::Compact { .. } => {}
+            ChatEntry::Compact { text } => {
+                if app.show_compact {
+                    out.push(Bubble {
+                        right: false,
+                        title: " ✦ compact ✦ ".into(),
+                        lines: wrap_plain(text),
+                        max_frac: 80,
+                        border: DIM,
+                        file_i: None,
+                        place: None,
+                    });
+                }
+            }
             ChatEntry::Tool {
                 name,
                 title,

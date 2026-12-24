@@ -23,6 +23,7 @@ pub struct UiPrefs {
     pub art_dir: String,
     pub image_model: String,
     pub auto_model: String,
+    pub show_compact: bool,
 }
 
 impl Default for UiPrefs {
@@ -43,6 +44,7 @@ impl Default for UiPrefs {
             art_dir: "~/pixie_art".into(),
             image_model: String::new(),
             auto_model: String::new(),
+            show_compact: false,
         }
     }
 }
@@ -66,6 +68,7 @@ fn load_ui_from(path: &std::path::Path) -> anyhow::Result<UiPrefs> {
         .unwrap_or(RuneKey::Chat);
     Ok(UiPrefs {
         verbose: v.get("verbose").and_then(|x| x.as_bool()).unwrap_or(false),
+        show_compact: v.get("show_compact").and_then(|x| x.as_bool()).unwrap_or(false),
         sparkle: v.get("sparkle").and_then(|x| x.as_bool()).unwrap_or(true),
         speak_on: v.get("speak_on").and_then(|x| x.as_bool()).unwrap_or(false),
         speak_kind: v
@@ -135,6 +138,7 @@ pub fn save_ui(p: &UiPrefs) -> anyhow::Result<()> {
     }
     let contents = json!({
         "verbose": p.verbose,
+        "show_compact": p.show_compact,
         "sparkle": p.sparkle,
         "speak_on": p.speak_on,
         "speak_kind": p.speak_kind,

@@ -1,5 +1,9 @@
 # Pixie changelog
 
+## v0.3.34 the compact recap can be seen (2026-12-24)
+
+- The compact blob used to be invisible — you could watch the bar drop and never know what the recap said. `/compact view` (or show/hide/on/off) toggles the recap as a dim "✦ compact ✦" bubble in the pane, persisted in ui.json like the other toggles; plain `/compact` still braids one.
+
 ## v0.3.33 one tongue, compacts that land (2026-12-24)
 
 - Two tongue guests could end up sharing port 8084 (SO_REUSEPORT) and the kernel bounced each clip's connection between them — one sentence, two voices. `ensure_tongue` now holds its lock across the whole spawn+wait, and clears any leaked guest before spawning, so exactly one server ever owns the port.
