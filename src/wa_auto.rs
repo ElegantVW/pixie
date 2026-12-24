@@ -804,6 +804,10 @@ pub fn run() -> anyhow::Result<i32> {
         return Ok(1);
     }
     if prefs::auto_generic() {
+        let away = prefs::auto_model();
+        if !away.is_empty() {
+            let _ = prefs::set_app_model(llm::AWAY_APP, &away);
+        }
         let _ = llm::ensure_app(llm::AWAY_APP, llm::AWAY_PORT);
     }
     let mut w = Watcher::start(chat_vips, shop_vips)?;

@@ -166,6 +166,7 @@ pub fn all() -> Vec<Rune> {
                 "3. Verify with execute_bash (cargo test --offline when a Cargo.toml exists; real shell so && works).\n",
                 "4. Report: files changed, how verified. Do not write ~/.config/plan or overwrite unrelated house markdown.\n",
                 "5. Self-audit rounds (default on): analysis → testing/diagnosis → docs/update notes → commit (if requested/clean) → push. Do each round explicitly, report findings, and make each round optional per user preference.\n",
+                "6. If an active plan is in the system prompt, work through its steps in order and name the step you are on before each move. Do not skip verify.\n",
                 "If an active plan is in the system prompt, follow it.\n",
                 "Tool calls: EXACTLY one JSON object {\"name\": \"<tool>\", \"arguments\": {...}}."
             ),

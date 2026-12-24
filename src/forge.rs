@@ -79,6 +79,15 @@ pub struct Hand {
 /// Best quality that fits an 8 GB AMD card after Pixie hops off.
 pub fn best_hand() -> Result<Hand, String> {
     let home = paths::home();
+    // User-picked image model wins over the imp slot and the SDXL defaults.
+    let picked = crate::prefs::image_model();
+    if !picked.is_empty() {
+        if let Some(p) = crate::prefs::model_path(&picked) {
+            if p.is_file() {
+                return Ok(hand_for(p));
+            }
+        }
+    }
     let slot = imp_image_slot();
     let sdxl = home.join(SDXL_Q8);
     let turbo = home.join(SD_TURBO);
@@ -92,8 +101,12 @@ pub fn best_hand() -> Result<Hand, String> {
         .or_else(|| any_slot)
         .or_else(|| turbo.is_file().then_some(turbo.clone()))
         .ok_or_else(|| "no image weights on disk".to_string())?;
+    Ok(hand_for(model))
+}
+
+fn hand_for(model: std::path::PathBuf) -> Hand {
     if is_turbo(&model) {
-        Ok(Hand {
+        Hand {
             model,
             kind: "sd-turbo",
             width: 512,
@@ -101,9 +114,9 @@ pub fn best_hand() -> Result<Hand, String> {
             steps: 4,
             cfg: 1.0,
             sampler: "euler",
-        })
+        }
     } else {
-        Ok(Hand {
+        Hand {
             model,
             kind: "sdxl",
             width: 1024,
@@ -111,7 +124,7 @@ pub fn best_hand() -> Result<Hand, String> {
             steps: 20,
             cfg: 7.0,
             sampler: "euler_a",
-        })
+        }
     }
 }
 

@@ -319,6 +319,7 @@ fn spawn_say(app: &App, text: String) {
 }
 
 fn persist_ui(app: &App) {
+    let prior = prefs::load_ui().unwrap_or_default();
     if let Err(error) = prefs::save_ui(&prefs::UiPrefs {
         verbose: app.verbose,
         sparkle: app.sparkle,
@@ -339,6 +340,8 @@ fn persist_ui(app: &App) {
         sudo_less_safe: app.sudo_less_safe,
         enhance_image: app.enhance_image,
         art_dir: app.art_dir.clone(),
+        image_model: prior.image_model,
+        auto_model: prior.auto_model,
     }) {
         eprintln!("pixie: could not save house preferences: {error}");
     }
@@ -1119,12 +1122,12 @@ fn handle_key(app: &mut App, k: KeyEvent) -> anyhow::Result<KeyOut> {
     }
 
     if crate::grove_keys::is_cycle_next(k.code, k.modifiers) {
-        if model_menu_arg(app).is_some() {
-            let models = model_matches(app);
+        if let Some(kind) = pick_menu_arg(app) {
+            let models = pick_matches(app, kind);
             if let Some(sel) = models.get(app.model_idx.min(models.len().saturating_sub(1))) {
-                app.buf = format!("/model {sel}");
+                app.buf = format!("{}{sel}", kind.cmd());
                 app.cursor = app.buf.chars().count();
-                app.status = format!("model → {sel}");
+                app.status = format!("{} → {sel}", kind.label());
             }
             return Ok(KeyOut::Continue);
         }
@@ -1253,21 +1256,31 @@ fn handle_key(app: &mut App, k: KeyEvent) -> anyhow::Result<KeyOut> {
             } else {
                 let text = app.buf.trim().to_string();
                 if !text.is_empty() || !app.pending_files.is_empty() {
-                    if let Some(arg) = model_menu_arg(app) {
-                        if app.contact.is_some() {
+                    if let Some(kind) = pick_menu_arg(app) {
+                        if kind == PickKind::Chat && app.contact.is_some() {
                             app.status = "/model is unavailable in a contact session".into();
                         } else {
-                            let models = model_matches(app);
+                            let arg = app.buf[kind.cmd().len()..].trim_start().to_string();
+                            let models = pick_matches(app, kind);
                             if models.is_empty() {
                                 app.status = format!("no model matching {arg}").into();
                             } else {
-                                let sel =
-                                    models[app.model_idx.min(models.len() - 1)].clone();
-                                app.mouth.model = sel.clone();
+                                let sel = models[app.model_idx.min(models.len() - 1)].clone();
                                 app.buf.clear();
                                 app.cursor = 0;
-                                app.status = format!("model → {sel}");
-                                apply_mouth_async(app);
+                                match kind {
+                                    PickKind::Chat => {
+                                        app.mouth.model = sel.clone();
+                                        app.status = format!("model → {sel}");
+                                        apply_mouth_async(app);
+                                    }
+                                    PickKind::Image => {
+                                        app.status = set_pick_pref("image_model", &sel, "image");
+                                    }
+                                    PickKind::Away => {
+                                        app.status = set_pick_pref("auto_model", &sel, "auto reply");
+                                    }
+                                }
                             }
                         }
                     } else if text.starts_with('/') {
@@ -1339,8 +1352,8 @@ fn handle_key(app: &mut App, k: KeyEvent) -> anyhow::Result<KeyOut> {
             }
         }
         KeyCode::Up => {
-            if let Some(_) = model_menu_arg(app) {
-                let n = model_matches(app).len();
+            if let Some(kind) = pick_menu_arg(app) {
+                let n = pick_matches(app, kind).len();
                 if n > 0 {
                     app.model_idx = (app.model_idx + n - 1) % n;
                 }
@@ -1355,8 +1368,8 @@ fn handle_key(app: &mut App, k: KeyEvent) -> anyhow::Result<KeyOut> {
             }
         }
         KeyCode::Down => {
-            if let Some(_) = model_menu_arg(app) {
-                let n = model_matches(app).len();
+            if let Some(kind) = pick_menu_arg(app) {
+                let n = pick_matches(app, kind).len();
                 if n > 0 {
                     app.model_idx = (app.model_idx + 1) % n;
                 }
@@ -1757,9 +1770,11 @@ fn toggle_sudo(app: &mut App) {
     app.status = "sudo: enter password (sitting). less-safe available via code/config".into();
 }
 
-const SLASH_COMMANDS: [(&str, &str); 11] = [
+const SLASH_COMMANDS: [(&str, &str); 14] = [
     ("help", "list commands"),
     ("model [name]", "switch chat model (no arg cycles)"),
+    ("image [name]", "pick the image model (no arg cycles)"),
+    ("auto [model]", "pick the Auto reply model"),
     ("rune <chat|deep|build|plan>", "switch mode"),
     ("sudo", "toggle sudo"),
     ("voice [on|off]", "toggle voice output"),
@@ -1769,6 +1784,7 @@ const SLASH_COMMANDS: [(&str, &str); 11] = [
     ("new", "start a fresh session"),
     ("undo", "revert the last file write"),
     ("wish <prompt>", "paint an image"),
+    ("plan [view|drop|build]", "show or manage the session plan"),
 ];
 
 fn slash_matches(prefix: &str) -> Vec<&'static str> {
@@ -1779,24 +1795,80 @@ fn slash_matches(prefix: &str) -> Vec<&'static str> {
         .collect()
 }
 
-/// The `/model <filter>` picker is active once a space follows the command.
-fn model_menu_arg(app: &App) -> Option<String> {
-    if !app.buf.starts_with("/model ") {
-        return None;
-    }
-    Some(app.buf["/model ".len()..].trim_start().to_string())
+/// Which picker a leading command opened. All three share the popup, the
+/// index, and the Up/Down/Tab/Enter wiring.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PickKind {
+    Chat,
+    Image,
+    Away,
 }
 
-fn model_matches(app: &App) -> Vec<String> {
-    let t = model_menu_arg(app).unwrap_or_default().to_lowercase();
-    prefs::chat_model_names()
+impl PickKind {
+    fn cmd(self) -> &'static str {
+        match self {
+            PickKind::Chat => "/model ",
+            PickKind::Image => "/image ",
+            PickKind::Away => "/auto ",
+        }
+    }
+    fn title(self) -> &'static str {
+        match self {
+            PickKind::Chat => "models",
+            PickKind::Image => "image models",
+            PickKind::Away => "auto models",
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            PickKind::Chat => "model",
+            PickKind::Image => "image",
+            PickKind::Away => "auto reply",
+        }
+    }
+}
+
+fn pick_menu_arg(app: &App) -> Option<PickKind> {
+    for k in [PickKind::Chat, PickKind::Image, PickKind::Away] {
+        if app.buf.starts_with(k.cmd()) {
+            return Some(k);
+        }
+    }
+    None
+}
+
+fn pick_matches(app: &App, kind: PickKind) -> Vec<String> {
+    let t = app.buf[kind.cmd().len()..].trim_start().to_lowercase();
+    let names = match kind {
+        PickKind::Chat | PickKind::Away => prefs::chat_model_names(),
+        PickKind::Image => prefs::image_model_names(),
+    };
+    names
         .into_iter()
         .filter(|n| t.is_empty() || n.to_lowercase().contains(&t))
         .collect()
 }
 
+/// Persist a picker choice to ui.json.
+fn set_pick_pref(key: &str, name: &str, label: &str) -> String {
+    match prefs::load_ui() {
+        Ok(mut p) => {
+            if key == "image_model" {
+                p.image_model = name.to_string();
+            } else {
+                p.auto_model = name.to_string();
+            }
+            match prefs::save_ui(&p) {
+                Ok(()) => format!("{label} → {name}"),
+                Err(e) => format!("{label} → {name} (not saved: {e})"),
+            }
+        }
+        Err(e) => format!("prefs unreadable: {e}"),
+    }
+}
+
 fn slash_hint(app: &mut App) {
-    if !app.buf.starts_with('/') || model_menu_arg(app).is_some() {
+    if !app.buf.starts_with('/') || pick_menu_arg(app).is_some() {
         return;
     }
     let typed = app.buf[1..].trim_start().to_string();
@@ -1883,6 +1955,55 @@ fn handle_slash(app: &mut App, text: &str) {
                 }
             }
         }
+        "image" => {
+            let names = prefs::image_model_names();
+            if names.is_empty() {
+                app.status = "no image models registered".into();
+                return;
+            }
+            match arg {
+                Some(want) => {
+                    let want = want.to_lowercase();
+                    match names.iter().find(|n| n.to_lowercase().contains(&want)) {
+                        Some(n) => app.status = set_pick_pref("image_model", n, "image"),
+                        None => {
+                            app.status =
+                                format!("no image model matching {want}; known: {names:?}")
+                        }
+                    }
+                }
+                None => {
+                    let cur = prefs::image_model();
+                    let i = names.iter().position(|n| *n == cur).map(|v| v as i32).unwrap_or(-1);
+                    let n = names.len() as i32;
+                    let j = (i + 1).rem_euclid(n) as usize;
+                    app.status = set_pick_pref("image_model", &names[j], "image");
+                }
+            }
+        }
+        "auto" => {
+            let names = prefs::chat_model_names();
+            if names.is_empty() {
+                app.status = "no chat models registered".into();
+                return;
+            }
+            match arg {
+                Some(want) => {
+                    let want = want.to_lowercase();
+                    match names.iter().find(|n| n.to_lowercase().contains(&want)) {
+                        Some(n) => app.status = set_pick_pref("auto_model", n, "auto reply"),
+                        None => app.status = format!("no model matching {want}; known: {names:?}"),
+                    }
+                }
+                None => {
+                    let cur = prefs::auto_model();
+                    let i = names.iter().position(|n| *n == cur).map(|v| v as i32).unwrap_or(-1);
+                    let n = names.len() as i32;
+                    let j = (i + 1).rem_euclid(n) as usize;
+                    app.status = set_pick_pref("auto_model", &names[j], "auto reply");
+                }
+            }
+        }
         "rune" => {
             if app.contact.is_some() {
                 app.status = "/rune is unavailable in a contact session".into();
@@ -1966,6 +2087,64 @@ fn handle_slash(app: &mut App, text: &str) {
             Ok(msg) => app.status = msg,
             Err(e) => app.status = e,
         },
+        "plan" => {
+            if app.contact.is_some() {
+                app.status = "/plan is unavailable in a contact session".into();
+                return;
+            }
+            match body["plan".len()..].trim().to_lowercase().as_str() {
+                "" | "view" => {
+                    let plan = mind::load_plan(&app.session_id, 3000);
+                    if plan.is_empty() {
+                        app.status = "no plan yet — Plan mode writes one".into();
+                    } else {
+                        app.chat.push(ChatEntry::Tool {
+                            name: "plan".into(),
+                            title: "plan".into(),
+                            body: plan,
+                            file: None,
+                            think: String::new(),
+                            ok: true,
+                        });
+                        app.scroll = 0;
+                    }
+                }
+                "drop" => {
+                    mind::drop_plan(&app.session_id);
+                    app.status = "plan dropped".into();
+                }
+                "build" => {
+                    let from = app.rune_key();
+                    app.rune_idx = runes::all()
+                        .iter()
+                        .position(|r| r.key == RuneKey::Build)
+                        .unwrap_or(app.rune_idx);
+                    let to = app.rune_key();
+                    if from != to {
+                        let summary = mind::load_plan(&app.session_id, 1200);
+                        let text = if summary.is_empty() {
+                            "Switched modes: Plan → Build (no cached plan).".to_string()
+                        } else {
+                            format!("Switched modes: Plan → Build (plan approved). Active plan:\n{summary}")
+                        };
+                        mind::append_transition(
+                            &app.session_id,
+                            from.as_str(),
+                            to.as_str(),
+                            "plan_approved",
+                            &text,
+                            None,
+                        );
+                    }
+                    app.status = "Plan → Build".into();
+                    send(
+                        app,
+                        "Implement the active plan in ~/pixie. Do not write ~/.config/plan. Follow the cached plan.",
+                    );
+                }
+                other => app.status = format!("usage: /plan [view|drop|build] (got {other})").into(),
+            }
+        }
         "wish" => {
             let wish = body["wish".len()..].trim().to_string();
             if wish.is_empty() {
@@ -3509,10 +3688,10 @@ fn draw_slash_menu(f: &mut Frame, area: Rect, prompt: Rect, app: &App) {
     {
         return;
     }
-    if model_menu_arg(app).is_some() {
-        let models = model_matches(app);
+    if let Some(kind) = pick_menu_arg(app) {
+        let models = pick_matches(app, kind);
         if !models.is_empty() {
-            draw_model_menu(f, area, prompt, app, &models);
+            draw_model_menu(f, area, prompt, app, &models, kind);
             return;
         }
     }
@@ -3566,7 +3745,21 @@ fn draw_slash_menu(f: &mut Frame, area: Rect, prompt: Rect, app: &App) {
     f.render_widget(list, rect);
 }
 
-fn draw_model_menu(f: &mut Frame, area: Rect, prompt: Rect, app: &App, models: &[String]) {
+fn pick_total(kind: PickKind) -> usize {
+    match kind {
+        PickKind::Chat | PickKind::Away => prefs::chat_model_names().len(),
+        PickKind::Image => prefs::image_model_names().len(),
+    }
+}
+
+fn draw_model_menu(
+    f: &mut Frame,
+    area: Rect,
+    prompt: Rect,
+    app: &App,
+    models: &[String],
+    kind: PickKind,
+) {
     let visible = 8usize;
     let sel = app.model_idx.min(models.len() - 1);
     let start = sel.saturating_sub(visible - 1);
@@ -3585,7 +3778,7 @@ fn draw_model_menu(f: &mut Frame, area: Rect, prompt: Rect, app: &App, models: &
         height: h,
     };
     f.render_widget(Clear, rect);
-    let title = format!(" models {}/{} ", models.len(), prefs::chat_model_names().len());
+    let title = format!(" {} {}/{} ", kind.title(), models.len(), pick_total(kind));
     let items: Vec<ListItem> = models[start..start + shown]
         .iter()
         .enumerate()
@@ -3611,7 +3804,10 @@ fn draw_model_menu(f: &mut Frame, area: Rect, prompt: Rect, app: &App, models: &
 fn draw_chat(f: &mut Frame, area: Rect, app: &mut App, rune_name: &str) {
     let pct = agent::thread_pct(&app.chat);
     let meter = chrome::thread_meter(pct);
-    let title = format!(" ✦ Pixie ✦ {rune_name} · {}  {meter} ", app.session_name);
+    let toks = chrome::tok_str(agent::thread_tokens(&app.chat) as u32);
+    let ceil = chrome::tok_str(app.mouth.ctx);
+    let title =
+        format!(" ✦ Pixie ✦ {rune_name} · {}  {meter} · ~{toks}/{ceil} tok ", app.session_name);
     let border = if pct >= 70 { PINK } else { BLUSH };
     let block = Block::default()
         .title(title)

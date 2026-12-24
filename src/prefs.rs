@@ -21,6 +21,8 @@ pub struct UiPrefs {
     pub sudo_less_safe: bool,
     pub enhance_image: bool,
     pub art_dir: String,
+    pub image_model: String,
+    pub auto_model: String,
 }
 
 impl Default for UiPrefs {
@@ -39,6 +41,8 @@ impl Default for UiPrefs {
             sudo_less_safe: false,
             enhance_image: true,
             art_dir: "~/pixie_art".into(),
+            image_model: String::new(),
+            auto_model: String::new(),
         }
     }
 }
@@ -111,6 +115,16 @@ fn load_ui_from(path: &std::path::Path) -> anyhow::Result<UiPrefs> {
             .and_then(|x| x.as_str())
             .unwrap_or("~/pixie_art")
             .to_string(),
+        image_model: v
+            .get("image_model")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string(),
+        auto_model: v
+            .get("auto_model")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string(),
     })
 }
 
@@ -133,6 +147,8 @@ pub fn save_ui(p: &UiPrefs) -> anyhow::Result<()> {
         "sudo_less_safe": p.sudo_less_safe,
         "enhance_image": p.enhance_image,
         "art_dir": p.art_dir,
+        "image_model": p.image_model,
+        "auto_model": p.auto_model,
     })
     .to_string();
     paths::write_atomic(&path, contents.as_bytes())
@@ -233,6 +249,45 @@ pub fn chat_model_names() -> Vec<String> {
                 || l.starts_with("sd_"))
         })
         .collect()
+}
+
+/// Models the menagerie registry marks as image generators.
+pub fn image_model_names() -> Vec<String> {
+    let v = read_reg();
+    let mut names: Vec<String> = v
+        .get("models")
+        .and_then(|m| m.as_object())
+        .map(|m| {
+            m.iter()
+                .filter(|(_, x)| x.get("kind").and_then(|k| k.as_str()) == Some("image"))
+                .map(|(n, _)| n.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+/// Registry path of a model by name, if it exists on disk.
+pub fn model_path(name: &str) -> Option<std::path::PathBuf> {
+    read_reg()
+        .pointer(&format!("/models/{name}/path"))
+        .and_then(|x| x.as_str())
+        .map(std::path::PathBuf::from)
+}
+
+pub fn image_model() -> String {
+    load_ui().map(|p| p.image_model).unwrap_or_default()
+}
+
+pub fn auto_model() -> String {
+    load_ui().map(|p| p.auto_model).unwrap_or_default()
+}
+
+/// Best-effort model swap on a menagerie app (used for the Auto away model).
+pub fn set_app_model(app: &str, model: &str) -> Result<(), String> {
+    let men = menagerie_bin();
+    run_men(&men, &["set", app, model])
 }
 
 pub fn set_pixie_ctx(ctx: u32) {

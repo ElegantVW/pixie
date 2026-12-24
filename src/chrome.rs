@@ -22,6 +22,21 @@ pub fn thread_meter(pct: u16) -> String {
     format!("[{}{}] {pct}%", on.repeat(fill), off.repeat(n - fill))
 }
 
+/// Compact token count: `8192` → `8.2k`, `940` → `940`.
+pub fn tok_str(n: u32) -> String {
+    if n >= 1000 {
+        let whole = n / 1000;
+        let frac = (n % 1000) / 100;
+        if frac == 0 {
+            format!("{whole}k")
+        } else {
+            format!("{whole}.{frac}k")
+        }
+    } else {
+        n.to_string()
+    }
+}
+
 pub fn border_set() -> Set {
     if unicode() {
         ROUNDED

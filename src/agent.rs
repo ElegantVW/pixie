@@ -262,6 +262,11 @@ pub fn thread_pct(chat: &[ChatEntry]) -> u16 {
     ((w.saturating_mul(100)) / HISTORY_CHAR_BUDGET.max(1)).min(100) as u16
 }
 
+/// Rough token count of the live prompt window (~4 chars per token).
+pub fn thread_tokens(chat: &[ChatEntry]) -> usize {
+    prompt_weight(chat) / 4
+}
+
 /// Recap seed for the 8B compact pass (everything after the last compact, clipped).
 pub fn compact_seed_text(chat: &[ChatEntry]) -> String {
     let start = last_compact_idx(chat).map(|i| i + 1).unwrap_or(0);
