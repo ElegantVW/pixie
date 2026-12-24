@@ -125,7 +125,12 @@ fn hand_for(model: std::path::PathBuf) -> Hand {
             .unwrap_or("")
             .to_string();
         let models = paths::home().join(".local/share/pixie/models");
-        let llm = crate::prefs::model_field(&base, "llm").map(|n| resolve_model(&n, &models));
+        // The `llm` key names another registry entry — resolve through the
+        // registry first, then fall back to a plain models-dir path.
+        let llm = crate::prefs::model_field(&base, "llm")
+            .map(|n| {
+                crate::prefs::model_path(&n).unwrap_or_else(|| resolve_model(&n, &models))
+            });
         let vae = crate::prefs::model_field(&base, "vae").map(|n| resolve_model(&n, &models));
         return Hand {
             model,
