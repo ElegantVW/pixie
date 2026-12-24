@@ -1797,7 +1797,7 @@ fn slash_matches(prefix: &str) -> Vec<&'static str> {
 
 /// Which picker a leading command opened. All three share the popup, the
 /// index, and the Up/Down/Tab/Enter wiring.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PickKind {
     Chat,
     Image,
@@ -1828,13 +1828,17 @@ impl PickKind {
     }
 }
 
-fn pick_menu_arg(app: &App) -> Option<PickKind> {
+fn pick_menu_buf(buf: &str) -> Option<PickKind> {
     for k in [PickKind::Chat, PickKind::Image, PickKind::Away] {
-        if app.buf.starts_with(k.cmd()) {
+        if buf.starts_with(k.cmd()) {
             return Some(k);
         }
     }
     None
+}
+
+fn pick_menu_arg(app: &App) -> Option<PickKind> {
+    pick_menu_buf(&app.buf)
 }
 
 fn pick_matches(app: &App, kind: PickKind) -> Vec<String> {
@@ -4303,8 +4307,17 @@ fn bubble_clip(y: i32, h: u16, inner_y: i32, bottom: i32) -> Option<(u16, u16, u
 
 #[cfg(test)]
 mod tests {
-    use super::{bubble_clip, entry_titles, mask_live_speech, sanitize_input};
+    use super::{bubble_clip, entry_titles, mask_live_speech, sanitize_input, pick_menu_buf, PickKind};
     use crate::agent::ChatEntry;
+
+    #[test]
+    fn picker_popup_covers_model_image_auto() {
+        assert_eq!(pick_menu_buf("/model qwen"), Some(PickKind::Chat));
+        assert_eq!(pick_menu_buf("/image pony"), Some(PickKind::Image));
+        assert_eq!(pick_menu_buf("/auto qwen"), Some(PickKind::Away));
+        assert_eq!(pick_menu_buf("/model"), None);
+        assert_eq!(pick_menu_buf("/help"), None);
+    }
 
     #[test]
     fn sanitize_keeps_normal_typing() {
