@@ -1,5 +1,9 @@
 # Pixie changelog
 
+## v0.3.36 manual /compact works again (2026-12-24)
+
+- Braid-only compacts: after a successful compaction the window is light, so `should_compact` said "no" — and the manual `/compact` retry loop bowed to it and returned an empty recap without even trying. The gate is gone from `maybe_compact`; a hand-called compact always runs (auto-compact still gated by `should_compact` elsewhere), and `request_compact` still refuses an empty seed. 160 tests pass.
+
 ## v0.3.35 /compact gets its own picker (2026-12-24)
 
 - `/compact` and `/compact view` were two different verbs wearing one word. Now `/compact` braids as before, and `/compact ` (space) pops a picker like `/model`: "braid a compact now" or "view the recap in the pane", arrow-key and type-to-filter. The options card gained a Compact row (recap visible/hidden, enter or ◀▶ toggles).

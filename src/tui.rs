@@ -2328,13 +2328,12 @@ fn maybe_compact(app: &mut App) {
         // The recap rides the same mouth as chat turns, so it queues behind
         // them; a 30s timeout used to kill it every busy moment. Retry a few
         // times before giving up — the queue always drains eventually.
+        // No should_compact gate here: a manual /compact on a light window
+        // must still run, and request_compact refuses an empty seed.
         let mut text = String::new();
         for attempt in 0..3 {
             if attempt > 0 {
                 std::thread::sleep(std::time::Duration::from_secs(10));
-            }
-            if !agent::should_compact(&owned) {
-                break;
             }
             text = agent::request_compact(&owned).unwrap_or_default();
             if !text.trim().is_empty() {
