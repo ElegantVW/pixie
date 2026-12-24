@@ -291,8 +291,24 @@ pub fn model_field(name: &str, field: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The house's image model: menagerie's pixie `image` slot wins, ui.json is
+/// the fallback. Both are kept in sync by the /image picker.
 pub fn image_model() -> String {
+    let v = read_reg();
+    if let Some(s) = v
+        .pointer("/apps/pixie/slots/image")
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.is_empty())
+    {
+        return s.to_string();
+    }
     load_ui().map(|p| p.image_model).unwrap_or_default()
+}
+
+/// Mirror an image-model choice into menagerie's pixie image slot.
+pub fn set_image_slot(name: &str) -> Result<(), String> {
+    let men = menagerie_bin();
+    run_men(&men, &["set", "pixie", "image", name])
 }
 
 pub fn auto_model() -> String {

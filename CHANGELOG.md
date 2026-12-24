@@ -1,5 +1,10 @@
 # Pixie changelog
 
+## v0.3.30 image slot lives in menagerie (2026-12-24)
+
+- The chosen image model is now the menagerie `pixie` `image` slot, not a ui.json-only pref. `/image <name>` writes both (menagerie first, ui.json as fallback note if the steward refuses), so menagerie's per-function picker and Pixie's always agree, and other house tools can see which generator Pixie will use.
+- `image_model()` resolves the menagerie slot first and falls back to the old ui.json value, so nothing breaks on houses without the new slot.
+
 ## v0.3.29 tts out of the chat list (2026-12-24)
 
 - `/model` (and the auto-reply picker) no longer offer TTS weights (`kokoro`, `qwen3-tts`); they pair with the menagerie upgrade that kind-guards slots and lists every tenant function.

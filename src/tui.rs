@@ -1866,13 +1866,18 @@ fn pick_matches(app: &App, kind: PickKind) -> Vec<String> {
 fn set_pick_pref(key: &str, name: &str, label: &str) -> String {
     match prefs::load_ui() {
         Ok(mut p) => {
+            let mut note = String::new();
             if key == "image_model" {
                 p.image_model = name.to_string();
+                // Keep menagerie's pixie image slot in step.
+                if let Err(e) = prefs::set_image_slot(name) {
+                    note = format!(" (menagerie slot not set: {e})");
+                }
             } else {
                 p.auto_model = name.to_string();
             }
             match prefs::save_ui(&p) {
-                Ok(()) => format!("{label} → {name}"),
+                Ok(()) => format!("{label} → {name}{note}"),
                 Err(e) => format!("{label} → {name} (not saved: {e})"),
             }
         }
