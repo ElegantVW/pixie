@@ -40,16 +40,20 @@ const VIVIAN_TALKER: &str = "qwen3-tts-12hz-0.6b-customvoice-q8_0.gguf";
 const DESIGN_TALKER: &str = "qwen3-tts-12hz-1.7b-voicedesign-q8_0.gguf";
 const VIBE_TALKER: &str = "vibevoice-realtime-0.5b-q4_k.gguf";
 const VIBE_VOICE: &str = "vibevoice-voice-emma.gguf";
+const KOKORO_TALKER: &str = "kokoro-82m-q8_0.gguf";
+const KOKORO_VOICE: &str = "kokoro-voice-af_heart.gguf";
 
 const VIVIAN_INSTRUCT: &str =
     "Bright small all-ages fairy creature, quick and kind, high and light, not a child.";
 const DESIGN_INSTRUCT: &str = "Tiny all-ages fairy creature, not a child and not a human woman. High bell-like voice, quick and kind, a little sparkle, English.";
 
-/// Default Pixie voice. VoiceDesign is the second tongue.
-pub const SPEAKER: &str = "vivian";
+/// Default Pixie voice. Kokoro is first: one fixed voice pack, so the
+/// voice is the same every single time. The other tongues stay available.
+pub const SPEAKER: &str = "kokoro";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tongue {
+    Kokoro,
     Vivian,
     Design,
     Vibe,
@@ -58,6 +62,7 @@ pub enum Tongue {
 impl Tongue {
     pub fn from_str(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
+            "kokoro" | "heart" => Tongue::Kokoro,
             "vivian" | "custom" | "customvoice" => Tongue::Vivian,
             "vibe" | "vibevoice" | "realtime" => Tongue::Vibe,
             _ => Tongue::Design,
@@ -66,6 +71,7 @@ impl Tongue {
 
     pub fn as_str(self) -> &'static str {
         match self {
+            Tongue::Kokoro => "kokoro",
             Tongue::Vivian => "vivian",
             Tongue::Design => "design",
             Tongue::Vibe => "vibe",
@@ -74,6 +80,7 @@ impl Tongue {
 
     pub fn backend(self) -> &'static str {
         match self {
+            Tongue::Kokoro => "kokoro",
             Tongue::Vivian => "qwen3-tts-customvoice",
             Tongue::Design => "qwen3-tts-1.7b-voicedesign",
             Tongue::Vibe => "vibevoice-tts",
@@ -82,6 +89,7 @@ impl Tongue {
 
     pub fn talker_name(self) -> &'static str {
         match self {
+            Tongue::Kokoro => KOKORO_TALKER,
             Tongue::Vivian => VIVIAN_TALKER,
             Tongue::Design => DESIGN_TALKER,
             Tongue::Vibe => VIBE_TALKER,
@@ -90,6 +98,7 @@ impl Tongue {
 
     pub fn instruct(self) -> &'static str {
         match self {
+            Tongue::Kokoro => "",
             Tongue::Vivian => VIVIAN_INSTRUCT,
             Tongue::Design => DESIGN_INSTRUCT,
             Tongue::Vibe => "",
@@ -97,15 +106,16 @@ impl Tongue {
     }
 
     pub fn needs_codec(self) -> bool {
-        !matches!(self, Tongue::Vibe)
+        !matches!(self, Tongue::Vibe | Tongue::Kokoro)
     }
 
     pub fn has_instruct(self) -> bool {
-        !matches!(self, Tongue::Vibe)
+        !matches!(self, Tongue::Vibe | Tongue::Kokoro)
     }
 
     pub fn voice(self) -> Option<&'static str> {
         match self {
+            Tongue::Kokoro => None,
             Tongue::Vivian => Some("vivian"),
             Tongue::Design => None,
             Tongue::Vibe => Some("emma"),
@@ -114,9 +124,10 @@ impl Tongue {
 
     pub fn next(self) -> Self {
         match self {
+            Tongue::Kokoro => Tongue::Vivian,
             Tongue::Vivian => Tongue::Design,
             Tongue::Design => Tongue::Vibe,
-            Tongue::Vibe => Tongue::Vivian,
+            Tongue::Vibe => Tongue::Kokoro,
         }
     }
 }
@@ -174,6 +185,11 @@ fn guest_is_gpu(bin: &Path) -> bool {
 
 pub fn voice_pack() -> PathBuf {
     paths::data_dir().join("models").join(VIBE_VOICE)
+}
+
+/// Kokoro's fixed fairy voice pack (af_heart, pitched up at play time).
+pub fn kokoro_voice() -> PathBuf {
+    paths::data_dir().join("models").join(KOKORO_VOICE)
 }
 
 pub fn talker() -> PathBuf {
@@ -544,6 +560,44 @@ fn enqueue(tongue: Tongue, text: String) {
 }
 
 /// Synth a clip to `dest` without playing. Tests are no-ops.
+/// Kokoro's af_heart is a warm adult voice; Pixie is a tiny fairy. This fixed
+/// transform (pitch up, slight tempo lift, crispness 6) reshapes it once and
+/// identically every run, so the voice is consistent — the thing instructable
+/// tongues could never guarantee.
+const PIXIE_PITCH_SEMITONES: f64 = 3.5;
+const PIXIE_TEMPO: f64 = 1.06;
+
+fn pixieize(tongue: Tongue, wav: &Path) {
+    if tongue != Tongue::Kokoro {
+        return;
+    }
+    let tmp = wav.with_extension("pix.wav");
+    let st = Command::new("rubberband")
+        .args([
+            "-p",
+            &format!("{PIXIE_PITCH_SEMITONES}"),
+            "-T",
+            &format!("{PIXIE_TEMPO}"),
+            "-c",
+            "6",
+        ])
+        .arg(wav)
+        .arg(&tmp)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    match st {
+        Ok(s) if s.success() && wav_ok(&tmp) => {
+            let _ = fs::rename(&tmp, wav);
+        }
+        _ => {
+            // No rubberband on the box: keep the unprocessed clip.
+            let _ = fs::remove_file(&tmp);
+        }
+    }
+}
+
 pub fn synth_to(tongue: Tongue, text: &str, dest: &Path) -> Result<(), String> {
     if cfg!(test) {
         return Ok(());
@@ -567,6 +621,7 @@ pub fn synth_to(tongue: Tongue, text: &str, dest: &Path) -> Result<(), String> {
         }
         Err(_) => synth_oneshot(tongue, &clip, dest)?,
     }
+    pixieize(tongue, dest);
     Ok(())
 }
 
@@ -594,11 +649,14 @@ pub fn ready_tongue(tongue: Tongue) -> bool {
     if matches!(tongue, Tongue::Vibe) && !file_ok(&voice_pack(), 100_000) {
         return false;
     }
+    if tongue == Tongue::Kokoro && !file_ok(&kokoro_voice(), 100_000) {
+        return false;
+    }
     true
 }
 
 pub fn ready() -> bool {
-    ready_tongue(Tongue::Vivian)
+    ready_tongue(Tongue::Kokoro)
 }
 
 pub fn sleeping_reason_from(bin: &Path, talker: &Path, codec: &Path) -> String {
@@ -621,7 +679,7 @@ pub fn sleeping_reason_from(bin: &Path, talker: &Path, codec: &Path) -> String {
 }
 
 pub fn sleeping_reason() -> String {
-    sleeping_reason_tongue(Tongue::Vivian)
+    sleeping_reason_tongue(Tongue::Kokoro)
 }
 
 pub fn sleeping_reason_tongue(tongue: Tongue) -> String {
@@ -643,6 +701,12 @@ pub fn sleeping_reason_tongue(tongue: Tongue) -> String {
         return format!(
             "tongue is still sleeping · next: park {}",
             voice_pack().display()
+        );
+    }
+    if tongue == Tongue::Kokoro && !file_ok(&kokoro_voice(), 100_000) {
+        return format!(
+            "tongue is still sleeping · next: park {}",
+            kokoro_voice().display()
         );
     }
     if tongue.needs_codec() && !file_ok(&codec(), 1_000_000) {
@@ -1041,6 +1105,10 @@ fn push_common(
         argv.push(codec.display().to_string());
     }
     match tongue {
+        Tongue::Kokoro => {
+            argv.push("--voice".into());
+            argv.push(kokoro_voice().display().to_string());
+        }
         Tongue::Vivian => {
             argv.push("--voice".into());
             argv.push("vivian".into());
@@ -1062,7 +1130,7 @@ fn push_common(
 }
 
 pub fn sidecar_argv_for(bin: &Path, talker: &Path, codec: &Path) -> Vec<String> {
-    sidecar_argv_tongue(Tongue::Vivian, bin, talker, codec)
+    sidecar_argv_tongue(Tongue::Kokoro, bin, talker, codec)
 }
 
 pub fn sidecar_argv_tongue(
@@ -1086,7 +1154,7 @@ pub fn sidecar_argv_tongue(
 }
 
 pub fn sidecar_argv() -> Vec<String> {
-    sidecar_argv_tongue(Tongue::Vivian, &bin(), &talker_for(Tongue::Vivian), &codec())
+    sidecar_argv_tongue(Tongue::Kokoro, &bin(), &talker_for(Tongue::Kokoro), &codec())
 }
 
 pub fn oneshot_argv_for(
@@ -1096,7 +1164,7 @@ pub fn oneshot_argv_for(
     text: &str,
     wav: &Path,
 ) -> Vec<String> {
-    oneshot_argv_tongue(Tongue::Vivian, bin, talker, codec, text, wav)
+    oneshot_argv_tongue(Tongue::Kokoro, bin, talker, codec, text, wav)
 }
 
 pub fn oneshot_argv_tongue(
@@ -1121,9 +1189,9 @@ pub fn oneshot_argv_tongue(
 
 pub fn oneshot_argv(text: &str, wav: &Path) -> Vec<String> {
     oneshot_argv_tongue(
-        Tongue::Vivian,
+        Tongue::Kokoro,
         &bin(),
-        &talker_for(Tongue::Vivian),
+        &talker_for(Tongue::Kokoro),
         &codec(),
         text,
         wav,
@@ -1270,7 +1338,7 @@ fn wait_sidecar(child: &mut Child, timeout: Duration) -> Result<(), String> {
 }
 
 pub fn ensure_sidecar() -> Result<(), String> {
-    ensure_tongue(Tongue::Vivian)
+    ensure_tongue(Tongue::Kokoro)
 }
 
 pub fn ensure_tongue(tongue: Tongue) -> Result<(), String> {
@@ -1296,6 +1364,7 @@ pub fn ensure_tongue(tongue: Tongue) -> Result<(), String> {
         steal_port();
     }
     let wait = match tongue {
+        Tongue::Kokoro => Duration::from_secs(90),
         Tongue::Vivian => Duration::from_secs(90),
         Tongue::Design => Duration::from_secs(120),
         Tongue::Vibe => Duration::from_secs(90),
@@ -1348,6 +1417,10 @@ fn synth_http(tongue: Tongue, clip: &str, wav: &Path) -> Result<(), String> {
         body["instruct"] = json!(tongue.instruct());
     }
     match tongue {
+        // Kokoro: no voice field — the guest loads af_heart via its own
+        // --voice arg, and the server rejects a 'voice' field without
+        // --voice-dir anyway.
+        Tongue::Kokoro => {}
         Tongue::Vivian => body["voice"] = json!("vivian"),
         Tongue::Vibe => body["voice"] = json!(voice_pack().display().to_string()),
         Tongue::Design => {}
@@ -1453,7 +1526,7 @@ fn play_wav(wav: &Path) -> Result<(), String> {
 
 /// Queue spoken sentences (overlap play). Tests never start CrispASR or play audio.
 pub fn say(text: &str) -> Result<(), String> {
-    say_tongue(Tongue::Design, text)
+    say_tongue(Tongue::Kokoro, text)
 }
 
 pub fn say_tongue(tongue: Tongue, text: &str) -> Result<(), String> {
@@ -1570,7 +1643,7 @@ mod tests {
     }
 
     #[test]
-    fn oneshot_stays_cpu_customvoice() {
+    fn oneshot_stays_cpu_kokoro() {
         let argv = oneshot_argv_for(
             Path::new("/tmp/crispasr"),
             Path::new("/tmp/talker.gguf"),
@@ -1581,8 +1654,10 @@ mod tests {
         let joined = argv.join(" ");
         assert!(joined.contains("--no-gpu"), "{joined}");
         assert!(joined.contains("-t"), "{joined}");
-        assert!(joined.contains("qwen3-tts-customvoice"), "{joined}");
-        assert!(joined.contains("--codec-model"), "{joined}");
+        assert!(joined.contains("kokoro"), "{joined}");
+        assert!(joined.contains("--voice"), "{joined}");
+        assert!(joined.contains("kokoro-voice-af_heart.gguf"), "{joined}");
+        assert!(!joined.contains("--codec-model"), "{joined}");
         assert!(joined.contains("--tts"), "{joined}");
         assert!(!joined.contains("danny"), "{joined}");
         assert!(!joined.contains("menagerie"), "{joined}");
@@ -1608,6 +1683,8 @@ mod tests {
 
     #[test]
     fn tongue_from_str_defaults_design() {
+        assert_eq!(Tongue::from_str("kokoro"), Tongue::Kokoro);
+        assert_eq!(Tongue::from_str("heart"), Tongue::Kokoro);
         assert_eq!(Tongue::from_str("vivian"), Tongue::Vivian);
         assert_eq!(Tongue::from_str("design"), Tongue::Design);
         assert_eq!(Tongue::from_str("vibe"), Tongue::Vibe);

@@ -255,12 +255,13 @@ fn cycle_voice(app: &mut App, dir: i32) {
         0
     } else {
         match app.tongue {
-            crate::speak::Tongue::Vivian => 1,
-            crate::speak::Tongue::Design => 2,
-            crate::speak::Tongue::Vibe => 3,
+            crate::speak::Tongue::Kokoro => 1,
+            crate::speak::Tongue::Vivian => 2,
+            crate::speak::Tongue::Design => 3,
+            crate::speak::Tongue::Vibe => 4,
         }
     };
-    match (i + dir).rem_euclid(4) {
+    match (i + dir).rem_euclid(5) {
         0 => {
             app.speak_on = false;
             persist_ui(app);
@@ -269,6 +270,12 @@ fn cycle_voice(app: &mut App, dir: i32) {
             app.status = "tongue off".into();
         }
         1 => {
+            app.speak_on = true;
+            app.tongue = crate::speak::Tongue::Kokoro;
+            persist_ui(app);
+            apply_tongue(app);
+        }
+        2 => {
             app.speak_on = true;
             app.tongue = crate::speak::Tongue::Vivian;
             persist_ui(app);
@@ -2415,6 +2422,9 @@ fn refresh_mouth_note(app: &mut App) {
         "eye"
     };
     let mut kinds = Vec::new();
+    if crate::speak::ready_tongue(crate::speak::Tongue::Kokoro) {
+        kinds.push("kokoro");
+    }
     if crate::speak::ready_tongue(crate::speak::Tongue::Vivian) {
         kinds.push("vivian");
     }

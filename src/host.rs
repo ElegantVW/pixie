@@ -254,6 +254,9 @@ fn mouth_line() -> String {
 
 fn tongue_line() -> String {
     let mut kinds = Vec::new();
+    if crate::speak::ready_tongue(crate::speak::Tongue::Kokoro) {
+        kinds.push("kokoro");
+    }
     if crate::speak::ready_tongue(crate::speak::Tongue::Vivian) {
         kinds.push("vivian");
     }

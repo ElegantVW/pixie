@@ -32,7 +32,7 @@ impl Default for UiPrefs {
             verbose: false,
             sparkle: true,
             speak_on: false,
-            speak_kind: "design".into(),
+            speak_kind: "kokoro".into(),
             auto_on: false,
             auto_generic: false,
             auto_personal: false,
@@ -74,7 +74,7 @@ fn load_ui_from(path: &std::path::Path) -> anyhow::Result<UiPrefs> {
         speak_kind: v
             .get("speak_kind")
             .and_then(|x| x.as_str())
-            .unwrap_or("design")
+            .unwrap_or("kokoro")
             .to_string(),
         auto_on: {
             let legacy = v.get("auto_on").and_then(|x| x.as_bool()).unwrap_or(false);
@@ -448,7 +448,7 @@ mod tests {
         let p = UiPrefs::default();
         assert!(p.sparkle);
         assert!(!p.speak_on);
-        assert_eq!(p.speak_kind, "design");
+        assert_eq!(p.speak_kind, "kokoro");
         assert!(!p.auto_on);
         assert!(!p.auto_generic);
         assert!(!p.auto_personal);

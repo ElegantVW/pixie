@@ -1872,6 +1872,8 @@ fn auto_tongue() -> Tongue {
     let t = Tongue::from_str(&ui.speak_kind);
     if speak::ready_tongue(t) {
         t
+    } else if speak::ready_tongue(Tongue::Kokoro) {
+        Tongue::Kokoro
     } else {
         Tongue::Design
     }
