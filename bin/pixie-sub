@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+# pixie-sub — local subtitles for a video, no cloud, no whisper.cpp by hand.
+#
+#   ffmpeg  -> 16 kHz mono wav
+#   crispasr (whisper backend, native timestamps + internal VAD) -> SRT
+#   srt lands next to the video
+#
+# Verified against crispasr 0.8.48 (git cc114d2b, backends cpu,vulkan).
+# Flag notes that cost time to learn:
+#   -of FNAME   output path WITHOUT extension; crispasr appends .srt/.vtt/.txt
+#   --vad       long form only. `-vad` is not a thing (unknown argument).
+#   -sp         split subtitle lines at sentence-ending punctuation
+#   -m auto     resolves ggml-base.bin for the whisper backend (~147 MB)
+#   -ng         disable GPU (vulkan build); needed when the card is busy
+set -euo pipefail
+
+PROG="pixie-sub"
+VULKAN="$HOME/.local/lib/crispasr-vulkan/crispasr"
+CPU="$HOME/.local/lib/crispasr/crispasr"
+CACHE="$HOME/.cache/crispasr"
+
+fmt_err() { printf '%s: %s\n' "$PROG" "$1" >&2; }
+die() { fmt_err "$1"; printf 'next: %s\n' "${2:-pixie-sub --help}" >&2; exit 1; }
+
+usage() {
+  cat <<EOF
+$PROG — local subtitles (SRT) from a video
+
+usage: $PROG [options] VIDEO
+
+  -o FNAME      output path without extension (default: next to VIDEO)
+  -l LANG       spoken language, e.g. pt, en, de (default: auto-detect)
+  -m MODEL      crispasr model: auto, or a path to a .bin/.gguf
+                (default: auto -> ggml-base.bin, whisper backend)
+  -b BACKEND    whisper|parakeet|canary|cohere|qwen3|qwen3-1.7b|mega-asr|
+                voxtral|voxtral4b|granite (default: whisper)
+  -f FMT        srt (default) | vtt | txt | json
+  -t N          threads (default: cores-2, capped 14)
+  -ng           no GPU (vulkan build; use when the card is busy)
+  --no-vad      disable VAD, fall back to fixed chunks
+  --no-split    keep whole 5s blocks instead of sentence-split cues
+  -ck N         chunk seconds when VAD is off (default 30)
+  -ml N         max subtitle line length in characters
+  -bs N         beam size (default: greedy)
+  -d MS         only the first MS milliseconds of audio
+  -ot MS        time offset in ms (shift subtitles)
+  -pp           print progress
+  -q            quiet: only the final path
+  -h, --help    this text
+
+notes:
+  whisper is the SRT-safe backend: native timestamps, word timestamps,
+  internal VAD, native punctuation. The LLM backends need -am for word
+  timestamps and have no internal VAD.
+EOF
+}
+
+# ---- args -----------------------------------------------------------------
+OUT=""; LANG_=""; MODEL="auto"; BACKEND="whisper"; FMT="srt"
+THREADS=""; NOGPU=0; VAD=1; SPLIT=1; CK=""; ML=""; BS=""; DUR=""; OFFT=""
+PROGRESS=0; QUIET=0; VIDEO=""
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o|--out)      OUT="$2"; shift 2 ;;
+    -l|--lang)     LANG_="$2"; shift 2 ;;
+    -m|--model)    MODEL="$2"; shift 2 ;;
+    -b|--backend)  BACKEND="$2"; shift 2 ;;
+    -f|--format)   FMT="$2"; shift 2 ;;
+    -t|--threads)  THREADS="$2"; shift 2 ;;
+    -ng|--no-gpu)  NOGPU=1; shift ;;
+    --no-vad)      VAD=0; shift ;;
+    --no-split)    SPLIT=0; shift ;;
+    -ck|--chunk)   CK="$2"; shift 2 ;;
+    -ml|--max-len) ML="$2"; shift 2 ;;
+    -bs|--beam)    BS="$2"; shift 2 ;;
+    -d|--duration) DUR="$2"; shift 2 ;;
+    -ot|--offset)  OFFT="$2"; shift 2 ;;
+    -pp|--progress) PROGRESS=1; shift ;;
+    -q|--quiet)    QUIET=1; shift ;;
+    -h|--help)     usage; exit 0 ;;
+    -*)            die "unknown option: $1" "$PROG --help" ;;
+    *)
+      [ -z "$VIDEO" ] || die "one video at a time (got $VIDEO and $1)" "$PROG --help"
+      VIDEO="$1"; shift ;;
+  esac
+done
+
+[ -n "$VIDEO" ] || { usage >&2; exit 1; }
+[ -f "$VIDEO" ] || die "no such file: $VIDEO"
+
+# ---- pick the guest -------------------------------------------------------
+if [ -x "$VULKAN" ]; then GUEST="$VULKAN"; else GUEST="$CPU"; fi
+[ -x "$GUEST" ] || die "crispasr not found" \
+  "alchemy brew crispasr  (or place it at $VULKAN)"
+LIBDIR="$(dirname "$GUEST")"
+
+case "$FMT" in
+  srt)  FMTFLAG="-osrt" ;;
+  vtt)  FMTFLAG="-ovtt" ;;
+  txt)  FMTFLAG="-otxt" ;;
+  json) FMTFLAG="-oj" ;;
+  *)    die "bad format: $FMT" "srt|vtt|txt|json" ;;
+esac
+
+if [ -z "$THREADS" ]; then
+  CORES=$(nproc 2>/dev/null || echo 8)
+  THREADS=$(( CORES / 2 - 2 )); [ "$THREADS" -lt 2 ] && THREADS=2
+  [ "$THREADS" -gt 14 ] && THREADS=14
+fi
+
+# ---- output path ----------------------------------------------------------
+if [ -n "$OUT" ]; then
+  BASE="$OUT"
+else
+  BASE="${VIDEO%.*}"
+fi
+
+say() { [ "$QUIET" -eq 1 ] || printf '%s\n' "$*"; }
+
+# ---- audio ----------------------------------------------------------------
+command -v ffmpeg >/dev/null 2>&1 || die "ffmpeg not found" "alchemy brew ffmpeg"
+
+TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/pixie-sub.XXXXXX")"
+trap 'rm -rf "$TMPDIR"' EXIT
+WAV="$TMPDIR/audio.wav"
+
+say "$PROG: extracting audio"
+ffmpeg -v error -y -i "$VIDEO" -vn -ac 1 -ar 16000 -c:a pcm_s16le "$WAV"
+[ -s "$WAV" ] || die "ffmpeg wrote no audio" "does $VIDEO have an audio stream?"
+
+DUR_S=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$WAV" 2>/dev/null || echo '?')
+say "$PROG: ${DUR_S}s of audio, guest $(basename "$LIBDIR")"
+
+# ---- transcribe -----------------------------------------------------------
+ARGV=("$GUEST" -t "$THREADS" --backend "$BACKEND" -m "$MODEL" -of "$BASE" "$FMTFLAG")
+# sentence-split cues read better than 5s blocks; --no-split turns it off
+[ "$SPLIT" -eq 1 ] && ARGV+=( -sp )
+[ "$NOGPU" -eq 1 ] && ARGV+=( -ng )
+[ -n "$LANG_" ] && ARGV+=( -l "$LANG_" )
+[ -n "$ML" ]   && ARGV+=( -ml "$ML" )
+[ -n "$BS" ]   && ARGV+=( -bs "$BS" )
+[ -n "$DUR" ]  && ARGV+=( -d "$DUR" )
+[ -n "$OFFT" ] && ARGV+=( -ot "$OFFT" )
+[ -n "$CK" ]   && ARGV+=( -ck "$CK" )
+[ "$VAD" -eq 1 ] && ARGV+=( --vad )
+[ "$PROGRESS" -eq 1 ] && ARGV+=( -pp )
+[ "$QUIET" -eq 1 ] && ARGV+=( -np )
+ARGV+=( "$WAV" )
+
+say "$PROG: transcribing"
+if ! ( cd "$LIBDIR" && \
+        LD_LIBRARY_PATH="$LIBDIR" \
+        OMP_NUM_THREADS="$THREADS" \
+        OPENBLAS_NUM_THREADS="$THREADS" \
+        "${ARGV[@]}" ) 2>"$TMPDIR/err.txt"; then
+  tail -5 "$TMPDIR/err.txt" >&2
+  die "crispasr failed" "try -ng (park the GPU llama) or -m auto"
+fi
+
+SUB="$BASE.$FMT"
+[ -s "$SUB" ] || die "no $FMT written at $SUB" "check the crispasr log above"
+
+say ""
+say "$SUB"
+say "$(grep -c -- '-->' "$SUB" 2>/dev/null || echo 0) cues"
+printf '%s\n' "$SUB"

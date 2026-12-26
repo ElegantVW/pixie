@@ -81,6 +81,7 @@ you → pixie TUI  --HTTP-->  llama-server :8080  (llama.cpp)
 | `~/.cache/pixie/wa-auto.json` | Auto checkpoint (MsgIDs, no names) |
 | `~/.cache/keep/korda-inbox.jsonl` | shop route 3 for the Grok TUI |
 | `~/.cache/pixie/speak/last.wav` | last spoken clip |
+| `bin/pixie-sub` | local subtitles: ffmpeg audio → crispasr whisper → SRT/VTT/TXT/JSON |
 | `~/.local/lib/crispasr/crispasr` | CPU TTS guest |
 | `$XDG_RUNTIME_DIR/pixie/askpass*` | sitting sudo helper (not config) |
 
