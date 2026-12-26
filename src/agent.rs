@@ -148,6 +148,15 @@ pub fn system_prompt(rune: &Rune, session_id: &str, cwd: &str) -> String {
 
 pub fn wrap_tool_result(name: &str, body: &str) -> String {
     let cap: String = body.chars().take(1200).collect();
+    if body.contains("not approved") || body.contains("needs approval") {
+        /* The gate blocked the call. Telling the model to "continue the
+         * same task" here is how it starts freelancing: it invents a
+         * plausible answer instead of reporting the block (seen in the
+         * wild: a fabricated directory listing after a denied bash). */
+        return format!(
+            "<tool_result name=\"{name}\">\n{cap}\n</tool_result>\nThis tool call was BLOCKED: the user did not approve it. Do NOT retry it, do NOT work around it with another tool, and do NOT answer from imagination or guess at results. Stop and tell the human exactly what you wanted to do and why, and ask how to proceed. This line is not the human."
+        );
+    }
     format!(
         "<tool_result name=\"{name}\">\n{cap}\n</tool_result>\nThis is a TOOL RESULT, not the human. Continue the same task.\nNeed another tool → reply with EXACTLY one JSON object {{\"name\": \"...\", \"arguments\": {{...}}}} and nothing else.\nDone → answer the human. Do not ask which folder unless they asked."
     )
