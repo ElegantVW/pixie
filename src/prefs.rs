@@ -24,6 +24,7 @@ pub struct UiPrefs {
     pub image_model: String,
     pub auto_model: String,
     pub show_compact: bool,
+    pub approve_mode: String,
 }
 
 impl Default for UiPrefs {
@@ -45,6 +46,7 @@ impl Default for UiPrefs {
             image_model: String::new(),
             auto_model: String::new(),
             show_compact: false,
+            approve_mode: "off".into(),
         }
     }
 }
@@ -69,6 +71,11 @@ fn load_ui_from(path: &std::path::Path) -> anyhow::Result<UiPrefs> {
     Ok(UiPrefs {
         verbose: v.get("verbose").and_then(|x| x.as_bool()).unwrap_or(false),
         show_compact: v.get("show_compact").and_then(|x| x.as_bool()).unwrap_or(false),
+        approve_mode: v
+            .get("approve_mode")
+            .and_then(|x| x.as_str())
+            .unwrap_or("off")
+            .to_string(),
         sparkle: v.get("sparkle").and_then(|x| x.as_bool()).unwrap_or(true),
         speak_on: v.get("speak_on").and_then(|x| x.as_bool()).unwrap_or(false),
         speak_kind: v
@@ -139,6 +146,7 @@ pub fn save_ui(p: &UiPrefs) -> anyhow::Result<()> {
     let contents = json!({
         "verbose": p.verbose,
         "show_compact": p.show_compact,
+        "approve_mode": p.approve_mode,
         "sparkle": p.sparkle,
         "speak_on": p.speak_on,
         "speak_kind": p.speak_kind,

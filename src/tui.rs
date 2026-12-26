@@ -83,6 +83,15 @@ impl ConfirmGate {
     }
 }
 
+/// True when the bash command invokes sudo anywhere on the line.
+fn is_sudo_command(args: &Value) -> bool {
+    let cmd = args.get("command").and_then(|x| x.as_str()).unwrap_or("");
+    cmd.split_whitespace().any(|w| {
+        let w = w.trim_matches(|c| matches!(c, ';' | '&' | '|' | '(' | ')'));
+        w == "sudo" || w.ends_with("/sudo")
+    })
+}
+
 enum UiMsg {
     Chunk(String),
     Calling(String),
@@ -190,6 +199,8 @@ struct App {
     phase: String,
     abort: Abort,
     confirm: Arc<ConfirmGate>,
+    sudo_gate: Arc<ConfirmGate>,
+    approve: Arc<Mutex<String>>,
     rx: Receiver<UiMsg>,
     tx: Sender<UiMsg>,
     scroll: u16,
@@ -348,6 +359,11 @@ fn persist_ui(app: &App) {
         rune: app.default_rune,
         build_audit_rounds: app.build_audit_rounds,
         sudo_less_safe: app.sudo_less_safe,
+        approve_mode: app
+            .approve
+            .lock()
+            .map(|m| m.clone())
+            .unwrap_or_else(|_| "off".into()),
         enhance_image: app.enhance_image,
         art_dir: app.art_dir.clone(),
         image_model: prior.image_model,
@@ -464,6 +480,8 @@ fn run_inner(
         phase: String::new(),
         abort: Abort::new(),
         confirm: ConfirmGate::new(),
+        sudo_gate: ConfirmGate::new(),
+        approve: Arc::new(Mutex::new(ui.approve_mode.clone())),
         rx,
         tx,
         scroll: 0,
@@ -710,8 +728,8 @@ fn handle_msg(app: &mut App, msg: UiMsg) {
             app.heard.clear();
             app.live = format!("calling {name}…");
         }
-        UiMsg::Round { n, cap } => {
-            app.phase = format!("round {n}/{cap}");
+        UiMsg::Round { n, cap: _ } => {
+            app.phase = format!("round {n}");
         }
         UiMsg::Tool {
             title,
@@ -760,10 +778,14 @@ fn handle_msg(app: &mut App, msg: UiMsg) {
             }
         }
         UiMsg::SudoReady { err } => {
+            let ok = err.is_none();
             if let Some(e) = err {
                 app.status = format!("sudo still off · {e}");
             } else {
                 app.status = format!("sudo on · {}", privilege::status_label());
+            }
+            if app.sudo_gate.peek().is_some() {
+                app.sudo_gate.respond(ok);
             }
         }
         UiMsg::Titled { session, name } => {
@@ -945,6 +967,12 @@ fn handle_msg(app: &mut App, msg: UiMsg) {
 }
 
 fn handle_key(app: &mut App, k: KeyEvent) -> anyhow::Result<KeyOut> {
+    if app.sudo_gate.peek().is_some() {
+        if app.sudo_buf.is_none() {
+            app.sudo_buf = Some(String::new());
+        }
+        return handle_sudo_prompt(app, k);
+    }
     if app.confirm.peek().is_some() {
         match k.code {
             KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => app.confirm.respond(true),
@@ -1515,11 +1543,19 @@ fn handle_rename_key(app: &mut App, k: KeyEvent) -> anyhow::Result<KeyOut> {
 
 fn handle_sudo_prompt(app: &mut App, k: KeyEvent) -> anyhow::Result<KeyOut> {
     match k.code {
-        KeyCode::Esc => app.sudo_buf = None,
+        KeyCode::Esc => {
+            app.sudo_buf = None;
+            if app.sudo_gate.peek().is_some() {
+                app.sudo_gate.respond(false);
+            }
+        }
         KeyCode::Enter => {
             if let Some(pw) = app.sudo_buf.take() {
                 if pw.is_empty() {
                     app.status = "sudo still off".into();
+                    if app.sudo_gate.peek().is_some() {
+                        app.sudo_gate.respond(false);
+                    }
                 } else {
                     app.status = "sudo setting up |".into();
                     app.sudo_spin = 0;
@@ -1648,7 +1684,7 @@ fn cycle_option(app: &mut App, dir: i32) {
             app.sudo_less_safe = !app.sudo_less_safe;
             persist_ui(app);
         }
-        _ if idx == rest + 7 => toggle_sudo(app),
+        _ if idx == rest + 7 => cycle_approve(app),
         _ if idx == rest + 8 => {
             app.show_compact = !app.show_compact;
             persist_ui(app);
@@ -1719,7 +1755,7 @@ fn activate_option(app: &mut App) {
                 if app.sudo_less_safe { "on" } else { "off" }
             );
         }
-        _ if idx == rest + 7 => toggle_sudo(app),
+        _ if idx == rest + 7 => cycle_approve(app),
         _ if idx == rest + 8 => {
             app.show_compact = !app.show_compact;
             persist_ui(app);
@@ -1804,19 +1840,31 @@ fn cycle_art_dir(app: &mut App, dir: i32) {
     persist_ui(app);
 }
 
-fn toggle_sudo(app: &mut App) {
-    if privilege::is_on() {
-        privilege::disable();
-        app.status = "sudo off".into();
-        return;
+fn set_approve(app: &mut App, mode: &str) {
+    if let Ok(mut m) = app.approve.lock() {
+        *m = mode.to_string();
     }
-    if privilege::ticket_ok() {
-        privilege::enable_ticket();
-        app.status = "sudo on · ticket".into();
-        return;
+    app.status = format!("auto-approve: {mode} · sudo password is always required");
+    if mode == "dark" && !privilege::is_on() {
+        // Dark Mode owns sudo: ask for the password right away.
+        app.sudo_buf = Some(String::new());
+        app.status = "dark mode · enter sudo password".into();
     }
-    app.sudo_buf = Some(String::new());
-    app.status = "sudo: enter password (sitting). less-safe available via code/config".into();
+    persist_ui(app);
+}
+
+fn cycle_approve(app: &mut App) {
+    let cur = app
+        .approve
+        .lock()
+        .map(|m| m.clone())
+        .unwrap_or_else(|_| "off".into());
+    let mode = match cur.as_str() {
+        "off" => "bash",
+        "bash" => "dark",
+        _ => "off",
+    };
+    set_approve(app, mode);
 }
 
 const SLASH_COMMANDS: [(&str, &str); 14] = [
@@ -1825,7 +1873,7 @@ const SLASH_COMMANDS: [(&str, &str); 14] = [
     ("image [name]", "pick the image model (no arg cycles)"),
     ("auto [model]", "pick the Auto reply model"),
     ("rune <chat|deep|build|plan>", "switch mode"),
-    ("sudo", "toggle sudo"),
+    ("approve [off|bash|dark]", "auto-approve bash · dark also sudo (asks password)"),
     ("voice [on|off]", "toggle voice output"),
     ("compact ...", "braid a compact · pick braid or recap view"),
     ("sparkle", "toggle sparkle"),
@@ -2131,7 +2179,13 @@ fn handle_slash(app: &mut App, text: &str) {
                 None => app.status = "usage: /rune <chat|deep|build|plan>".into(),
             }
         }
-        "sudo" => toggle_sudo(app),
+        "approve" => match arg {
+            Some("off") => set_approve(app, "off"),
+            Some("bash") => set_approve(app, "bash"),
+            Some("dark") => set_approve(app, "dark"),
+            Some(_) => app.status = "usage: /approve off|bash|dark".into(),
+            None => cycle_approve(app),
+        },
         "voice" => {
             match arg {
                 Some("on") => app.speak_on = true,
@@ -2630,6 +2684,8 @@ fn send(app: &mut App, text: &str) {
     let sparkle = app.sparkle;
     let abort = app.abort.clone();
     let confirm = app.confirm.clone();
+    let sudo_gate = app.sudo_gate.clone();
+    let approve = app.approve.clone();
     let tx = app.tx.clone();
     let mut owned = app.chat.clone();
     std::thread::spawn(move || {
@@ -2637,7 +2693,30 @@ fn send(app: &mut App, text: &str) {
             llm::ensure_llm_up();
         }
         let gate = confirm.clone();
-        let confirm_fn = move |name: &str, args: &Value| gate.ask(name, args);
+        let confirm_fn = move |name: &str, args: &Value| {
+            let mode = approve
+                .lock()
+                .map(|m| m.clone())
+                .unwrap_or_else(|_| "off".into());
+            if name == "execute_bash" {
+                let sudo = is_sudo_command(args);
+                if mode == "dark" {
+                    if sudo && !privilege::is_on() {
+                        // Dark Mode: sudo still requires the password.
+                        // Ask through the TUI password box, never NOPASSWD.
+                        if sudo_gate.ask(name, args) {
+                            return privilege::is_on();
+                        }
+                        return false;
+                    }
+                    return true;
+                }
+                if mode == "bash" && !sudo {
+                    return true;
+                }
+            }
+            gate.ask(name, args)
+        };
         let out = agent::run_turn(
             &mut owned,
             &rune,
@@ -3497,6 +3576,11 @@ fn draw_options_card(f: &mut Frame, area: Rect, app: &mut App) {
     for (i, p) in app.priorities.iter().enumerate() {
         rows.push((p.label.as_str(), pri_vals[i].as_str()));
     }
+    let approve_val = app
+        .approve
+        .lock()
+        .map(|m| m.clone())
+        .unwrap_or_else(|_| "off".into());
     rows.extend([
         ("Rune", app.default_rune.as_str()),
         ("Eye", eye),
@@ -3505,14 +3589,14 @@ fn draw_options_card(f: &mut Frame, area: Rect, app: &mut App) {
         ("Art", app.art_dir.as_str()),
         ("Audit", audit),
         ("LessSafe", less_safe),
-        ("Sudo", privilege::status_label()),
+        ("Approve", approve_val.as_str()),
         (
             "Compact",
             if app.show_compact { "recap visible" } else { "recap hidden" },
         ),
     ]);
     let mut t = String::from(
-        "mouse/sliders-like ◀▶ or click  ·  enter toggle/apply\nSudo: off/ticket/sitting (less-safe optional)\n\n",
+        "mouse/sliders-like ◀▶ or click  ·  enter toggle/apply\nApprove: off/bash/dark · dark asks the sudo password\n\n",
     );
     for (i, (label, val)) in rows.iter().enumerate() {
         let mark = if i == app.opt_idx { "▸ " } else { "  " };

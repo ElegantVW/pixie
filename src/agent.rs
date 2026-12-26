@@ -53,7 +53,6 @@ pub struct TurnOut {
     pub wrote_plan: bool,
 }
 
-pub const LOOP_GUARD: usize = 64;
 pub const COMPACT_PCT: usize = 70;
 
 fn persona_block() -> String {
@@ -456,7 +455,7 @@ pub fn run_turn(
     let cancel_flag: &AtomicBool = &abort.flag;
     fill_user_clips(chat, cancel_flag);
     let mut msgs = chat_messages(chat, rune, session_id);
-    let round_cap = LOOP_GUARD;
+    let round_cap = usize::MAX; // no round cap: extensive tasks may need far more than 64 rounds
     let mut rounds = 0usize;
     let mut last_call: Option<(String, String)> = None;
     let mut repeat = 0u8;
